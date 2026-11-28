@@ -24,8 +24,8 @@ pub enum Error {
 
 pub const STELLAR_V2_SCHEME_ID: u32 = 2;
 
-/// Maximum allowed metadata length (bytes) for announce function.
-/// Determined from benchmark measurements to stay within Soroban resource limits.
+/// Maximum metadata length selected to cap the serialized announcement event at about 4.2 KiB.
+/// Resource measurements and the limit rationale are recorded in `stellar/PERF.md`.
 pub const MAX_METADATA_LEN: u32 = 4096;
 
 /// Initial metadata kind for v2 announcements.

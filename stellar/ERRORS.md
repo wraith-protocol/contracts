@@ -21,7 +21,7 @@ For existing public enums, numeric codes are part of the contract ABI. Append ne
 
 stealth-announcer
 Code	Name	Meaning	Introduced in
-1	Error::MetadataTooLarge	Metadata payload length exceeds MAX_METADATA_LEN (4096 bytes).	issue #270
+1	Error::MetadataTooLarge	Metadata payload length exceeds MAX_METADATA_LEN (4096 bytes); see PERF.md for the measured event and ledger resource basis.	issue #270
 N/A	Panic-only	announce rejects non-v2 scheme IDs or missing view-tag metadata by panic/assertion.	pre-catalog
 stealth-registry
 Code	Name	Meaning	Introduced in

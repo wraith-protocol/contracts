@@ -7,7 +7,8 @@ use soroban_sdk::{
 
 use governance::{GovernanceContract, GovernanceContractClient};
 use stealth_announcer::{
-    StealthAnnouncerContract, StealthAnnouncerContractClient, STELLAR_V2_SCHEME_ID,
+    StealthAnnouncerContract, StealthAnnouncerContractClient, MAX_METADATA_LEN,
+    STELLAR_V2_SCHEME_ID,
 };
 use stealth_batch_sender::{StealthBatchSender, StealthBatchSenderClient, Transfer};
 use stealth_registry::{StealthRegistryContract, StealthRegistryContractClient};
@@ -52,7 +53,7 @@ pub fn collect_rows() -> std::vec::Vec<Row> {
     let mut rows = std::vec::Vec::new();
 
     // v2 announcer requires scheme_id=2 and non-empty metadata (byte 0 = view tag).
-    for metadata_len in [1u32, 32, 256, 1024, 4096] {
+    for metadata_len in [1u32, 32, 256, 1024, MAX_METADATA_LEN - 1, MAX_METADATA_LEN] {
         rows.push(measure(
             "stealth-announcer",
             "announce",

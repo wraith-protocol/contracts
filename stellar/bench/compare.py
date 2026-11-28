@@ -30,6 +30,12 @@ DIMENSIONS = [
 
 # Deterministic operations that must always be present in the current bench.
 REQUIRED_OPS = {
+    "stealth-announcer::announce::metadata_len=1",
+    "stealth-announcer::announce::metadata_len=32",
+    "stealth-announcer::announce::metadata_len=256",
+    "stealth-announcer::announce::metadata_len=1024",
+    "stealth-announcer::announce::metadata_len=4095",
+    "stealth-announcer::announce::metadata_len=4096",
     "stealth-sender::batch_send::batch_size=100",
     "stealth-batch-sender::batch_send::count=100",
     "wraith-names::bulk_register::count=20",
