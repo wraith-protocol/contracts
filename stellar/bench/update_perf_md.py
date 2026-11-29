@@ -40,7 +40,7 @@ def render_block(data: dict) -> str:
         measured = str(generated)[:10]
 
     intro = (
-        f"These are the harness results auto-updated from `develop` "
+        f"These are the harness results from this checkout "
         f"(measured {measured}, commit `{commit[:12]}`).\n\n"
     )
     return intro + table_from_results(data["results"])

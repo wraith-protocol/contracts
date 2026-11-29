@@ -57,9 +57,10 @@ stellar-cli 26.1.0): 75,055 bytes built, 57,575 bytes optimized, which is 48.89%
 below the 112,640-byte budget and the largest payload in the workspace.
 
 Current workspace payload
-Fresh measurement of every contract member with the CI toolchain (Rust 1.98.1,
-stellar-cli 26.1.0), run as CI runs it. "Budget used" is the optimized payload
-against the 112,640-byte gate.
+The table records the latest optimized payload measurement for each contract.
+The announcer row was rebuilt and optimized with the CI toolchain for issue #270;
+the other rows retain the preceding workspace-wide measurement. "Budget used"
+is the optimized payload against the 112,640-byte gate.
 
 Contract	Built (bytes)	Optimized (bytes)	Budget used
 wraith_names	75,055	57,575	51.11%
@@ -68,9 +69,15 @@ stealth_batch_sender	29,068	21,902	19.44%
 governance	24,044	18,506	16.43%
 stealth_splitter	21,502	16,899	15.00%
 stealth_vault	22,637	16,585	14.72%
-stealth_announcer	8,228	6,575	5.84%
+stealth_announcer	18,825	15,066	13.38%
 stealth_registry	8,246	5,973	5.30%
 wraith_asset_policy	6,245	4,559	4.05%
+
+The `stealth_announcer` entry includes the issue #270 v2 input validation and
+metadata cap, measured from the release artifact with Rust 1.98.1 and Stellar
+CLI 26.1.0. Its optimized payload uses 13.38% of the existing 112,640-byte CI
+budget; the global budget does not need to increase. Other contracts' rows have
+not been remeasured in this change.
 
 Metric emission delta (wraith_metrics wiring)
 Wiring wraith_metrics::emit_metric into wraith-names, stealth-splitter,
