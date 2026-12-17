@@ -12,7 +12,7 @@ Soroban contract storage entries have a TTL (Time-To-Live). Entries that aren't 
 
    `bulk_register` publishes a `register` event for each name (with the plaintext name) and then one aggregate `bulk_reg` event that lists only the name hashes. The keeper uses the aggregate as a cross-check: every hash it lists must be matched by a name learned from the events or the index file, otherwise the run fails, because `extend_name_ttl` needs the name itself and the hash alone is not enough. Names released afterwards are accounted for. Event-only enumeration therefore cannot silently skip a bulk-registered name.
 2. **Read TTLs.** For each name it reads the persistent `Name(sha256(name))` ledger entry via `getLedgerEntries` and computes `liveUntilLedgerSeq - latestLedger`.
-3. **Extend.** Names with remaining TTL below `--threshold` get a real `extend_name_ttl(name, extend-to)` transaction (simulated, signed, submitted and polled to completion).
+3. **Extend.** Names with remaining TTL below `--threshold` are grouped into bounded batches of up to `--batch-size` (default and contract maximum `20`, matching `BULK_LIMIT` in `wraith-names`). Chunks of 2–20 names submit an atomic `bulk_renew(names, extend-to)` transaction; a trailing single name or `--batch-size 1` submits `extend_name_ttl(name, extend-to)`. Each transaction is simulated, signed, submitted and polled to completion, with per-name outcome accounting.
 
 ## Fails closed
 
@@ -22,7 +22,7 @@ The keeper exits with status 1 (and prints `keeper failed [stage]: ...`) when:
 - event enumeration or the latest-ledger read fails;
 - a name hash from a `bulk_register` event has no known name (pass an `--index-file` that lists it);
 - any TTL read fails, or a listed name has no live ledger entry (released, expired or archived);
-- any `extend_name_ttl` submission fails.
+- any `bulk_renew` or `extend_name_ttl` submission fails (an atomically reverted `bulk_renew` records every name in that batch as failed, never as extended).
 
 `--dry-run` performs the same enumeration and TTL reads and fails the same way, but submits nothing.
 
@@ -94,6 +94,7 @@ tsx scripts/keeper/keeper.ts cost-estimate --names-count 1000
 | `--index-file` | - | JSON array of names from an off-chain index |
 | `--threshold` | 17280 | Extend when remaining TTL is below this (ledgers, ~1 day) |
 | `--extend-to` | 518400 | TTL in ledgers from now to extend to (~30 days). Passed to the contract as a relative TTL, so the name ends up live until `current ledger + extend-to` (capped by the network max entry TTL) |
+| `--batch-size` | 20 | Maximum names per `bulk_renew` transaction (`1..20`, matching contract `BULK_LIMIT`); `1` forces single-name `extend_name_ttl` |
 | `--secret-key` | - | Keeper account secret key |
 | `--dry-run` | false | Show actions without executing |
 | `--rpc-url` | network default | Custom Soroban RPC URL |
@@ -139,7 +140,7 @@ The Keeper logs:
 - Number of names found
 - Number of names needing extension
 - Progress of each extend operation
-- Cost summary
+- Per-run transaction and extension summary (use `cost-estimate` for fee projections)
 
 Example output:
 
@@ -147,9 +148,8 @@ Example output:
 latest ledger 123456
 found 42 registered name(s)
 15/42 below threshold 17280
-extended "alice" by 518400 ledgers, live until ~ledger 641856 (tx 9f1c...)
-...
-done: 42 names, 15 below threshold, 15 extended
+bulk-extended 15 name(s) (alice, ...) by 518400 ledgers, live until ~ledger 641856 (tx 9f1c...)
+done: 42 names, 15 below threshold, 15 extended in 1 tx(s) (batch size 20)
 ```
 
 ## Running as a Service
@@ -221,8 +221,8 @@ systemctl status wraith-keeper.timer
 
 ## Performance Notes
 
-- **Throughput**: one `extend_name_ttl` transaction per name, submitted sequentially
-- **Cost**: ~0.00002 XLM per name (base fee + Soroban resource fees)
+- **Throughput**: bounded `bulk_renew` batches of up to 20 names per transaction (`BULK_LIMIT = 20`), with trailing singletons or `--batch-size 1` using `extend_name_ttl`
+- **Cost**: ~0.0000205 XLM per name per cycle at full `--batch-size 20` batches (~0.0000300 XLM at `--batch-size 1`; staggered expiries fall between the two), derived by `estimateKeeperCost()` in `keeper-core.ts`
 - **Frequency**: Recommend running every 6-24 hours
 
 ## Troubleshooting

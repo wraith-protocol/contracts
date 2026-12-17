@@ -20,7 +20,14 @@ import {
   scValToNative,
   xdr,
 } from '@stellar/stellar-sdk';
-import { DecodedEvent, EventPage, KeeperRpc, nameHash } from './keeper-core';
+import {
+  DecodedEvent,
+  EventPage,
+  KeeperRpc,
+  MAX_BULK_RENEW_BATCH_SIZE,
+  RpcSubmissionError,
+  nameHash,
+} from './keeper-core';
 
 const EVENT_PAGE_LIMIT = 200;
 
@@ -127,33 +134,63 @@ export class SorobanKeeperRpc implements KeeperRpc {
     return entry.liveUntilLedgerSeq;
   }
 
+  private async submitContractCall(op: xdr.Operation): Promise<string> {
+    if (!this.keypair) throw new RpcSubmissionError('no keeper secret key configured', false);
+    let sent: rpc.Api.SendTransactionResponse;
+    try {
+      const account = await this.server.getAccount(this.keypair.publicKey());
+      const tx = new TransactionBuilder(new Account(account.accountId(), account.sequenceNumber()), {
+        fee: BASE_FEE,
+        networkPassphrase: this.passphrase,
+      })
+        .addOperation(op)
+        .setTimeout(60)
+        .build();
+
+      const prepared = await this.server.prepareTransaction(tx);
+      prepared.sign(this.keypair);
+      sent = await this.server.sendTransaction(prepared);
+    } catch (e) {
+      if (e instanceof RpcSubmissionError) throw e;
+      throw new RpcSubmissionError((e as Error).message, false);
+    }
+    if (sent.status === 'ERROR' || sent.status === 'TRY_AGAIN_LATER') {
+      throw new RpcSubmissionError(`sendTransaction returned ${sent.status}`, false);
+    }
+    let final: rpc.Api.GetTransactionResponse;
+    try {
+      final = await this.server.pollTransaction(sent.hash, { attempts: 30 });
+    } catch (e) {
+      throw new RpcSubmissionError((e as Error).message, true, sent.hash);
+    }
+    if (final.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
+      throw new RpcSubmissionError(`transaction ${sent.hash} ended as ${final.status}`, true, sent.hash);
+    }
+    return sent.hash;
+  }
+
   async extendName(name: string, extendTo: number): Promise<string> {
-    if (!this.keypair) throw new Error('no keeper secret key configured');
-    const account = await this.server.getAccount(this.keypair.publicKey());
     const op = new Contract(this.contractId).call(
       'extend_name_ttl',
       nativeToScVal(name, { type: 'string' }),
       nativeToScVal(extendTo, { type: 'u32' }),
     );
-    const tx = new TransactionBuilder(new Account(account.accountId(), account.sequenceNumber()), {
-      fee: BASE_FEE,
-      networkPassphrase: this.passphrase,
-    })
-      .addOperation(op)
-      .setTimeout(60)
-      .build();
+    return this.submitContractCall(op);
+  }
 
-    const prepared = await this.server.prepareTransaction(tx);
-    prepared.sign(this.keypair);
-    const sent = await this.server.sendTransaction(prepared);
-    if (sent.status === 'ERROR' || sent.status === 'TRY_AGAIN_LATER') {
-      throw new Error(`sendTransaction returned ${sent.status}`);
+  async bulkRenew(names: string[], extendTo: number): Promise<string> {
+    if (names.length === 0 || names.length > MAX_BULK_RENEW_BATCH_SIZE) {
+      throw new RpcSubmissionError(
+        `bulk_renew requires 1..${MAX_BULK_RENEW_BATCH_SIZE} names, got ${names.length}`,
+        false,
+      );
     }
-    const final = await this.server.pollTransaction(sent.hash, { attempts: 30 });
-    if (final.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
-      throw new Error(`transaction ${sent.hash} ended as ${final.status}`);
-    }
-    return sent.hash;
+    const op = new Contract(this.contractId).call(
+      'bulk_renew',
+      xdr.ScVal.scvVec(names.map((n) => nativeToScVal(n, { type: 'string' }))),
+      nativeToScVal(extendTo, { type: 'u32' }),
+    );
+    return this.submitContractCall(op);
   }
 }
 
