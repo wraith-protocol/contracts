@@ -116,7 +116,7 @@ describe('SourceSession.check', () => {
   it('cannot verify a chain with no reproducible build', async () => {
     const s = session();
     try {
-      expect(await s.check('solana', contract(first, 'one'))).toMatch(/no reproducible build/);
+      expect(await s.check('ckb', contract(first, 'one'))).toMatch(/no reproducible build/);
     } finally {
       s.dispose();
     }

@@ -99,12 +99,13 @@ Every first-party contract carries `provenance`:
 
 - `source-verified`: `sourceCommit` is a full 40-hex commit and building it reproduces
   `artifactHash`. `npm run verify-source` rebuilds and checks this (EVM via Hardhat,
-  Stellar via the `stellar/deploy.sh` build; contracts with Solidity immutables are
-  compared against the deployed code everywhere except the immutable slots).
+  Stellar via the `stellar/deploy.sh` build, Solana via the recipe below; contracts
+  with Solidity immutables are compared against the deployed code everywhere except
+  the immutable slots).
 - `unverifiable`: a historical record. `sourceCommit` is `null` and `reason` says why.
   The current EVM, Solana and CKB records are of this kind, because they predate the
-  manifest and no build has been shown to reproduce them. Solana and CKB have no
-  reproducible build yet, so they cannot be source-verified.
+  manifest and no build has been shown to reproduce them. CKB has no reproducible
+  build yet, so it cannot be source-verified.
 
 Records written by a deploy script must be `source-verified`: `record` rejects a missing
 or malformed `--source-commit` (only `HEAD` or a full hash), a working tree with
@@ -120,6 +121,31 @@ npm run attest -- evm --network horizen-testnet --contract ERC5564Announcer --co
 ```
 
 A record is only changed when a build reproduces the recorded hash.
+
+### Solana builds
+
+`solana/build-recipe.json` pins how a commit's programs are rebuilt: the Solana CLI
+whose `cargo build-sbf` builds them (`solanaCli`, kept equal to the CLI `ci.yml`
+builds with), the platform tools passed as `--tools-version`, and the prefix the
+checkout and `CARGO_HOME` are remapped under so the ELF embeds no local paths. The
+recipe is read from the commit being checked, so a commit is always rebuilt with the
+toolchain it declares. The builder:
+
+1. refuses to build when the installed `cargo build-sbf` is not the pinned version;
+2. builds the whole workspace with `cargo build-sbf --tools-version <pin> -- --locked`;
+3. normalizes `target/deploy/<program>.so` as the recorder normalizes the deployed
+   ProgramData (trailing zero padding removed) and compares its sha256 with
+   `artifactHash`;
+4. checks the program-data identity: `solana.programData` must be the upgradeable
+   loader's program-derived address for the program ID, and, when the record has an
+   `rpcUrl`, the program must still point at it and its ELF must hash to the build.
+
+A changed source, a different toolchain, or a redeployed program each fail. The
+current devnet records stay `unverifiable` until a commit is attested with this recipe:
+
+```bash
+npm run attest -- solana --network solana-devnet --contract wraith_announcer --search
+```
 
 ## Consumers
 
