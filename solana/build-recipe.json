@@ -1,0 +1,6 @@
+{
+  "$comment": "Reproducible build of the Solana programs, read by scripts/deployment-manifest (verify-source, attest). Keep solanaCli in step with the solana-cli-version pinned in .github/workflows/ci.yml; bump either only through SUPPLY_CHAIN.md.",
+  "solanaCli": "1.18.17",
+  "platformTools": "v1.41",
+  "remapPathPrefix": "/build"
+}

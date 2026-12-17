@@ -6,6 +6,8 @@ import { ckbHashHex, fromHex, keccak256Hex, sha256Hex } from './hash.js';
 import { COMMIT_PATTERN, commitError, type Chain, type Contract } from './manifest.js';
 import { REPO_ROOT } from './paths.js';
 import { jsonRpc } from './record/rpc.js';
+import { normalizeProgramElf, readProgramAccount, type ProgramAccount } from './record/solana.js';
+import { programDataAddress } from './solana-address.js';
 
 /* -------------------------------------------------------------------------- */
 /* Git helpers                                                                 */
@@ -81,11 +83,23 @@ export interface Built {
   immutableRanges?: Array<{ start: number; length: number }>;
 }
 
+type CheckedContract = Pick<Contract, 'name' | 'id' | 'sourceCommit' | 'artifactHash'> &
+  Partial<Pick<Contract, 'solana'>>;
+
 export interface Builder {
   /** Build everything once for a checked-out commit (dir is a clean checkout). */
   prepare(dir: string): void | Promise<void>;
   /** Pick one contract's artifact out of the build. */
   collect(dir: string, name: string): Built | Promise<Built>;
+  /**
+   * Chain-specific checks once the build reproduces the recorded hash: null when
+   * the record's on-chain identity holds, otherwise a sentence saying why not.
+   */
+  checkIdentity?(
+    contract: CheckedContract,
+    built: Built,
+    rpcUrl: string | undefined,
+  ): Promise<string | null>;
 }
 
 const SAFE_NAME = /^[A-Za-z0-9_.-]+$/;
@@ -191,10 +205,140 @@ export const stellarBuilder: Builder = {
   },
 };
 
-/** Solana and CKB have no deterministic in-tree build here yet, so nothing can be source-verified. */
+/** solana/build-recipe.json: the toolchain a Solana build at that commit is reproduced with. */
+export interface SolanaRecipe {
+  /** Version of the Solana CLI that provides `cargo build-sbf`. */
+  solanaCli: string;
+  /** Platform tools (the SBF Rust toolchain) passed as `--tools-version`. */
+  platformTools: string;
+  /** Path the checkout and CARGO_HOME are remapped under, so the ELF does not embed build paths. */
+  remapPathPrefix: string;
+}
+
+export const SOLANA_RECIPE = path.join('solana', 'build-recipe.json');
+
+export function readSolanaRecipe(dir: string): SolanaRecipe {
+  const file = path.join(dir, SOLANA_RECIPE);
+  if (!fs.existsSync(file)) throw new Error(`${SOLANA_RECIPE} is missing at this commit`);
+  const recipe = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<SolanaRecipe>;
+  const problems: string[] = [];
+  if (!/^\d+\.\d+\.\d+$/.test(recipe.solanaCli ?? '')) problems.push('solanaCli must be x.y.z');
+  if (!/^v\d+\.\d+$/.test(recipe.platformTools ?? '')) problems.push('platformTools must be vX.Y');
+  if (!/^\/[A-Za-z0-9_/.-]*$/.test(recipe.remapPathPrefix ?? '')) {
+    problems.push('remapPathPrefix must be an absolute POSIX path');
+  }
+  if (problems.length) throw new Error(`${SOLANA_RECIPE}: ${problems.join('; ')}`);
+  return recipe as SolanaRecipe;
+}
+
+export interface SolanaBuilderDeps {
+  /** Run a command and return its stdout. */
+  exec?: (cmd: string, args: string[], opts: { cwd: string; env: NodeJS.ProcessEnv }) => string;
+  /** The deployed program, for the live identity check. */
+  fetchProgram?: (rpcUrl: string, programId: string) => Promise<ProgramAccount>;
+  cargoHome?: string;
+}
+
+const defaultExec: Required<SolanaBuilderDeps>['exec'] = (cmd, args, { cwd, env }) =>
+  execFileSync(cmd, args, {
+    cwd,
+    env,
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+
+/**
+ * Solana: `cargo build-sbf` over the whole workspace with the toolchain pinned in
+ * solana/build-recipe.json, artifact normalized the way the recorder hashes the
+ * deployed ProgramData (trailing zero padding removed).
+ */
+export function makeSolanaBuilder(deps: SolanaBuilderDeps = {}): Builder {
+  const exec = deps.exec ?? defaultExec;
+  const fetchProgram = deps.fetchProgram ?? readProgramAccount;
+  const cargoHome = deps.cargoHome ?? process.env.CARGO_HOME ?? path.join(os.homedir(), '.cargo');
+
+  return {
+    prepare(dir) {
+      const recipe = readSolanaRecipe(dir);
+      const solana = path.join(dir, 'solana');
+
+      // A different toolchain is a different build: refuse rather than compare.
+      const version = exec('cargo', ['build-sbf', '--version'], { cwd: solana, env: process.env });
+      const installed = /solana-cargo-build-sbf\s+(\S+)/.exec(version)?.[1];
+      if (installed !== recipe.solanaCli) {
+        throw new Error(
+          `toolchain mismatch: ${SOLANA_RECIPE} pins solana-cli ${recipe.solanaCli}, installed cargo-build-sbf is ${installed ?? 'unknown'}`,
+        );
+      }
+
+      // RUSTFLAGS is space-separated, so a path with whitespace cannot be remapped.
+      for (const p of [solana, cargoHome]) {
+        if (/\s/.test(p)) throw new Error(`cannot remap a build path with whitespace: ${p}`);
+      }
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        RUSTFLAGS: [
+          `--remap-path-prefix=${solana}=${recipe.remapPathPrefix}`,
+          `--remap-path-prefix=${cargoHome}=/cargo`,
+        ].join(' '),
+      };
+      delete env.CARGO_ENCODED_RUSTFLAGS;
+      delete env.CARGO_TARGET_DIR;
+      exec(
+        'cargo',
+        [
+          'build-sbf',
+          '--tools-version',
+          recipe.platformTools,
+          '--sbf-out-dir',
+          path.join('target', 'deploy'),
+          '--',
+          '--locked',
+        ],
+        { cwd: solana, env },
+      );
+    },
+    collect(dir, name) {
+      if (!SAFE_NAME.test(name)) throw new Error(`unsafe program name "${name}"`);
+      const file = path.join(dir, 'solana', 'target', 'deploy', `${name.replace(/-/g, '_')}.so`);
+      if (!fs.existsSync(file)) throw new Error(`the build produced no ${path.basename(file)}`);
+      return { bytes: normalizeProgramElf(fs.readFileSync(file)) };
+    },
+    async checkIdentity(contract, built, rpcUrl) {
+      const recorded = contract.solana?.programData;
+      if (!recorded) return 'no solana.programData recorded';
+      const expected = programDataAddress(contract.id);
+      if (recorded !== expected) {
+        return `recorded programData ${recorded} is not the program-data account of ${contract.id} (${expected})`;
+      }
+      if (!rpcUrl) return null;
+
+      let deployed: ProgramAccount;
+      try {
+        deployed = await fetchProgram(rpcUrl, contract.id);
+      } catch (err) {
+        return `could not read the deployed program (${(err as Error).message})`;
+      }
+      if (deployed.programData !== recorded) {
+        return `program ${contract.id} now points at programData ${deployed.programData}, recorded ${recorded}`;
+      }
+      const deployedHash = sha256Hex(normalizeProgramElf(deployed.elf));
+      const builtHash = sha256Hex(built.bytes);
+      return deployedHash === builtHash
+        ? null
+        : `deployed program data hashes to sha256 ${deployedHash}, the build gives ${builtHash}`;
+    },
+  };
+}
+
+export const solanaBuilder = makeSolanaBuilder();
+
+/** CKB has no deterministic in-tree build here yet, so nothing can be source-verified. */
 export const BUILDERS: Partial<Record<Chain, Builder>> = {
   evm: evmBuilder,
   stellar: stellarBuilder,
+  solana: solanaBuilder,
 };
 
 /* -------------------------------------------------------------------------- */
@@ -241,11 +385,7 @@ export class SourceSession {
    * null when building `contract.sourceCommit` reproduces `contract.artifactHash`,
    * otherwise a sentence saying why not.
    */
-  async check(
-    chain: Chain,
-    contract: Pick<Contract, 'name' | 'id' | 'sourceCommit' | 'artifactHash'>,
-    rpcUrl?: string,
-  ): Promise<string | null> {
+  async check(chain: Chain, contract: CheckedContract, rpcUrl?: string): Promise<string | null> {
     const { sourceCommit, artifactHash } = contract;
     const problem = commitError(sourceCommit);
     if (problem) return `sourceCommit ${problem}`;
@@ -273,9 +413,10 @@ export class SourceSession {
 
     if (!built.immutableRanges?.length) {
       const actual = hashOf(built.bytes);
-      return actual === artifactHash.value
-        ? null
-        : `building ${sourceCommit} gives ${artifactHash.algorithm} ${actual}, recorded ${artifactHash.value}`;
+      if (actual !== artifactHash.value) {
+        return `building ${sourceCommit} gives ${artifactHash.algorithm} ${actual}, recorded ${artifactHash.value}`;
+      }
+      return builder.checkIdentity ? builder.checkIdentity(contract, built, rpcUrl) : null;
     }
 
     // The compiled code has holes where immutables go. It matches the deployment if
