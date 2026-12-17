@@ -8,10 +8,14 @@ import {
   EventPage,
   KeeperError,
   KeeperRpc,
+  MAX_BULK_RENEW_BATCH_SIZE,
+  RpcSubmissionError,
+  estimateKeeperCost,
   loadIndexFile,
   nameHash,
   runKeeper,
 } from './keeper-core';
+import { SorobanKeeperRpc } from './keeper-rpc';
 
 const LATEST = 1_000_000;
 
@@ -22,10 +26,14 @@ function fakeRpc(opts: {
   oldestLedger?: number;
   failTtlFor?: string;
   failExtendFor?: string;
+  failBulkOnName?: string;
+  supportBulk?: boolean;
   failEvents?: boolean;
   failLatest?: boolean;
 }) {
   const extendCalls: { name: string; to: number }[] = [];
+  const bulkCalls: { names: string[]; to: number }[] = [];
+  let bulkSeq = 0;
   // Mutable so the fake can model the contract: extend_name_ttl(name, to) takes a TTL
   // relative to the current ledger and tops the entry up to LATEST + to.
   const ttlByHash = new Map(
@@ -48,15 +56,36 @@ function fakeRpc(opts: {
       return ttlByHash.has(h) ? (ttlByHash.get(h) as number) : null;
     },
     extendName: async (name, to) => {
-      if (opts.failExtendFor === name) throw new Error('tx failed');
+      if (opts.failExtendFor === name) throw new RpcSubmissionError('tx failed', true);
       extendCalls.push({ name, to });
       const h = nameHash(name);
       const current = ttlByHash.get(h) ?? 0;
       if (current - LATEST < to) ttlByHash.set(h, LATEST + to);
       return `tx-${name}`;
     },
+    ...(opts.supportBulk
+      ? {
+          bulkRenew: async (names: string[], to: number) => {
+            if (names.length > MAX_BULK_RENEW_BATCH_SIZE) {
+              throw new RpcSubmissionError('BulkLimitExceeded', false);
+            }
+            bulkCalls.push({ names: [...names], to });
+            if (opts.failBulkOnName && names.includes(opts.failBulkOnName)) {
+              // Contract bulk_renew is atomic: zero names in the batch are mutated on revert.
+              throw new RpcSubmissionError(`bulk tx failed on ${opts.failBulkOnName}`, true);
+            }
+            bulkSeq += 1;
+            for (const name of names) {
+              const h = nameHash(name);
+              const current = ttlByHash.get(h) ?? 0;
+              if (current - LATEST < to) ttlByHash.set(h, LATEST + to);
+            }
+            return `tx-bulk-${bulkSeq}`;
+          },
+        }
+      : {}),
   };
-  return { rpc, extendCalls, liveUntilOf: (n: string) => ttlByHash.get(nameHash(n)) };
+  return { rpc, extendCalls, bulkCalls, liveUntilOf: (n: string) => ttlByHash.get(nameHash(n)) };
 }
 
 const ev = (kind: 'register' | 'update' | 'release', name: string): DecodedEvent => ({ ledger: 10, kind, name });
@@ -231,9 +260,222 @@ describe('option validation', () => {
     [{ ...base, threshold: Number.NaN }],
     [{ ...base, extendTo: 1000 }],
     [{ ...base, extendTo: 10 }],
+    [{ ...base, batchSize: 0 }],
+    [{ ...base, batchSize: -1 }],
+    [{ ...base, batchSize: MAX_BULK_RENEW_BATCH_SIZE + 1 }],
+    [{ ...base, batchSize: 1.5 }],
+    [{ ...base, batchSize: Number.NaN }],
   ])('rejects %j', async (opts) => {
     const { rpc } = fakeRpc({});
     await expect(runKeeper(rpc, opts)).rejects.toMatchObject({ stage: 'config' });
+  });
+});
+
+describe('bounded bulk renewal and per-name outcome accounting', () => {
+  it('proves submitted transaction counts and per-name outcomes across bulk and singleton chunks', async () => {
+    const names = ['a', 'b', 'c', 'd', 'e', 'healthy'];
+    const { rpc, bulkCalls, extendCalls, liveUntilOf } = fakeRpc({
+      supportBulk: true,
+      pages: [page(names.map((n) => ev('register', n)))],
+      liveUntil: {
+        a: LATEST + 100,
+        b: LATEST + 200,
+        c: LATEST + 300,
+        d: LATEST + 400,
+        e: LATEST + 500,
+        healthy: LATEST + 5000,
+      },
+    });
+
+    const report = await runKeeper(rpc, { ...base, batchSize: 2 });
+
+    expect(bulkCalls).toEqual([
+      { names: ['a', 'b'], to: 500_000 },
+      { names: ['c', 'd'], to: 500_000 },
+    ]);
+    expect(extendCalls).toEqual([{ name: 'e', to: 500_000 }]);
+    expect(report.effectiveBatchSize).toBe(2);
+    expect(report.transactionsSubmitted).toBe(3);
+    expect(report.transactionsSucceeded).toBe(3);
+    expect(report.operationsAttempted).toBe(5);
+    expect(report.operationsSucceeded).toBe(5);
+    expect(report.failed).toEqual([]);
+    expect(report.extended).toEqual([
+      { name: 'a', txHash: 'tx-bulk-1' },
+      { name: 'b', txHash: 'tx-bulk-1' },
+      { name: 'c', txHash: 'tx-bulk-2' },
+      { name: 'd', txHash: 'tx-bulk-2' },
+      { name: 'e', txHash: 'tx-e' },
+    ]);
+    expect(report.outcomes).toEqual([
+      { name: 'a', status: 'extended', mode: 'bulk', txHash: 'tx-bulk-1' },
+      { name: 'b', status: 'extended', mode: 'bulk', txHash: 'tx-bulk-1' },
+      { name: 'c', status: 'extended', mode: 'bulk', txHash: 'tx-bulk-2' },
+      { name: 'd', status: 'extended', mode: 'bulk', txHash: 'tx-bulk-2' },
+      { name: 'e', status: 'extended', mode: 'single', txHash: 'tx-e' },
+    ]);
+    expect(liveUntilOf('a')).toBe(LATEST + 500_000);
+    expect(liveUntilOf('e')).toBe(LATEST + 500_000);
+    expect(liveUntilOf('healthy')).toBe(LATEST + 5000);
+  });
+
+  it('caps bulk_renew batches at contract BULK_LIMIT (20)', async () => {
+    const names = Array.from({ length: 25 }, (_, i) => `name-${String(i).padStart(2, '0')}`);
+    const liveUntil = Object.fromEntries(names.map((n) => [n, LATEST + 50]));
+    const { rpc, bulkCalls, extendCalls } = fakeRpc({
+      supportBulk: true,
+      pages: [page(names.map((n) => ev('register', n)))],
+      liveUntil,
+    });
+
+    const report = await runKeeper(rpc, base);
+    expect(bulkCalls.map((c) => c.names.length)).toEqual([20, 5]);
+    expect(extendCalls).toHaveLength(0);
+    expect(report.transactionsSubmitted).toBe(2);
+    expect(report.transactionsSucceeded).toBe(2);
+    expect(report.operationsSucceeded).toBe(25);
+  });
+
+  it('uses single-name extend_name_ttl when batchSize is 1 even if bulkRenew is available', async () => {
+    const { rpc, bulkCalls, extendCalls } = fakeRpc({
+      supportBulk: true,
+      pages: [page([ev('register', 'a'), ev('register', 'b'), ev('register', 'c')])],
+      liveUntil: { a: LATEST + 10, b: LATEST + 10, c: LATEST + 10 },
+    });
+
+    const report = await runKeeper(rpc, { ...base, batchSize: 1 });
+    expect(bulkCalls).toHaveLength(0);
+    expect(extendCalls.map((c) => c.name)).toEqual(['a', 'b', 'c']);
+    expect(report.transactionsSubmitted).toBe(3);
+    expect(report.operationsSucceeded).toBe(3);
+    expect(report.outcomes.every((o) => o.mode === 'single' && o.status === 'extended')).toBe(true);
+  });
+
+  it('never reports failed atomic batch members as successful after a prior batch succeeds', async () => {
+    const { rpc, bulkCalls, extendCalls, liveUntilOf } = fakeRpc({
+      supportBulk: true,
+      failBulkOnName: 'd',
+      pages: [page(['a', 'b', 'c', 'd', 'e'].map((n) => ev('register', n)))],
+      liveUntil: {
+        a: LATEST + 10,
+        b: LATEST + 10,
+        c: LATEST + 10,
+        d: LATEST + 10,
+        e: LATEST + 10,
+      },
+    });
+
+    const err = await runKeeper(rpc, { ...base, batchSize: 2 }).catch((e) => e);
+    expect(err).toBeInstanceOf(KeeperError);
+    expect(err.stage).toBe('submission');
+    expect(bulkCalls).toHaveLength(2);
+    expect(extendCalls).toHaveLength(0);
+    expect(err.report).toBeDefined();
+    expect(err.report.transactionsAttempted).toBe(2);
+    expect(err.report.transactionsSubmitted).toBe(2);
+    expect(err.report.transactionsSucceeded).toBe(1);
+    expect(err.report.operationsAttempted).toBe(4);
+    expect(err.report.operationsSucceeded).toBe(2);
+    expect(err.report.extended.map((x: { name: string }) => x.name)).toEqual(['a', 'b']);
+    expect(err.report.failed.map((x: { name: string }) => x.name)).toEqual(['c', 'd']);
+    expect(err.report.outcomes).toEqual([
+      { name: 'a', status: 'extended', mode: 'bulk', txHash: 'tx-bulk-1' },
+      { name: 'b', status: 'extended', mode: 'bulk', txHash: 'tx-bulk-1' },
+      { name: 'c', status: 'failed', mode: 'bulk', error: 'bulk tx failed on d' },
+      { name: 'd', status: 'failed', mode: 'bulk', error: 'bulk tx failed on d' },
+    ]);
+    // Atomic revert: neither c nor d (nor unattempted e) was extended.
+    expect(liveUntilOf('a')).toBe(LATEST + 500_000);
+    expect(liveUntilOf('b')).toBe(LATEST + 500_000);
+    expect(liveUntilOf('c')).toBe(LATEST + 10);
+    expect(liveUntilOf('d')).toBe(LATEST + 10);
+    expect(liveUntilOf('e')).toBe(LATEST + 10);
+  });
+
+  it('never reports a failed trailing single-name renewal as successful after a bulk batch succeeds', async () => {
+    const { rpc } = fakeRpc({
+      supportBulk: true,
+      failExtendFor: 'c',
+      pages: [page(['a', 'b', 'c'].map((n) => ev('register', n)))],
+      liveUntil: { a: LATEST + 10, b: LATEST + 10, c: LATEST + 10 },
+    });
+
+    const err = await runKeeper(rpc, { ...base, batchSize: 2 }).catch((e) => e);
+    expect(err).toBeInstanceOf(KeeperError);
+    expect(err.stage).toBe('submission');
+    expect(err.report.transactionsAttempted).toBe(2);
+    expect(err.report.transactionsSubmitted).toBe(2);
+    expect(err.report.transactionsSucceeded).toBe(1);
+    expect(err.report.extended).toEqual([
+      { name: 'a', txHash: 'tx-bulk-1' },
+      { name: 'b', txHash: 'tx-bulk-1' },
+    ]);
+    expect(err.report.failed).toEqual([{ name: 'c', error: 'tx failed' }]);
+  });
+
+  it('does not count preflight failures in SorobanKeeperRpc as submitted transactions', async () => {
+    const contractId = 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM';
+    for (const [indexedNames, expectedMode] of [
+      [['a'], 'single'],
+      [['a', 'b'], 'bulk'],
+    ] as const) {
+      const rpc = new SorobanKeeperRpc('http://127.0.0.1:1', contractId, 'Test SDF Network ; September 2015');
+      rpc.getLatestLedger = async () => LATEST;
+      rpc.getNameLiveUntil = async () => LATEST + 10;
+
+      const err = await runKeeper(rpc, {
+        threshold: 1000,
+        extendTo: 500_000,
+        dryRun: false,
+        indexedNames: [...indexedNames],
+      }).catch((e) => e);
+
+      expect(err).toBeInstanceOf(KeeperError);
+      expect(err.stage).toBe('submission');
+      expect(err.report.transactionsAttempted).toBe(1);
+      expect(err.report.transactionsSubmitted).toBe(0);
+      expect(err.report.transactionsSucceeded).toBe(0);
+      expect(err.report.extended).toEqual([]);
+      expect(err.report.failed.map((x: { name: string }) => x.name)).toEqual([...indexedNames]);
+      expect(err.report.outcomes.every((o: { status: string; mode: string }) => o.status === 'failed' && o.mode === expectedMode)).toBe(
+        true,
+      );
+    }
+  });
+});
+
+describe('cost model parity with implemented execution path', () => {
+  it('matches transaction and operation counts for bulk + trailing singleton', () => {
+    const est = estimateKeeperCost({ namesCount: 21, batchSize: 20 });
+    expect(est.transactionsPerCycle).toBe(2);
+    expect(est.bulkTransactionsPerCycle).toBe(1);
+    expect(est.singleTransactionsPerCycle).toBe(1);
+    expect(est.operationsPerCycle).toBe(21);
+  });
+
+  it('matches the published KEEPER_COSTS.md scenario totals for 1,000 names', () => {
+    const b20 = estimateKeeperCost({ namesCount: 1_000, batchSize: 20 });
+    expect(b20.transactionsPerCycle).toBe(50);
+    expect(b20.totalXlmPerCycle).toBeCloseTo(0.0205, 8);
+    expect(b20.costPerNamePerCycleXlm).toBeCloseTo(0.0000205, 9);
+    expect(b20.annualTotalXlm).toBeCloseTo(0.2580, 4);
+
+    const b10 = estimateKeeperCost({ namesCount: 1_000, batchSize: 10 });
+    expect(b10.transactionsPerCycle).toBe(100);
+    expect(b10.totalXlmPerCycle).toBeCloseTo(0.021, 8);
+    expect(b10.annualTotalXlm).toBeCloseTo(0.2643, 4);
+
+    const b1 = estimateKeeperCost({ namesCount: 1_000, batchSize: 1 });
+    expect(b1.transactionsPerCycle).toBe(1_000);
+    expect(b1.bulkTransactionsPerCycle).toBe(0);
+    expect(b1.singleTransactionsPerCycle).toBe(1_000);
+    expect(b1.totalXlmPerCycle).toBeCloseTo(0.03, 8);
+    expect(b1.annualTotalXlm).toBeCloseTo(0.3776, 4);
+  });
+
+  it('rejects batch sizes exceeding contract BULK_LIMIT (20)', () => {
+    expect(() => estimateKeeperCost({ namesCount: 1_000, batchSize: 100 })).toThrow(KeeperError);
+    expect(() => estimateKeeperCost({ namesCount: 1_000, batchSize: 21 })).toThrow(KeeperError);
   });
 });
 
