@@ -191,6 +191,35 @@ describe('setup-multisig.sh dry-run output', () => {
     // cleanup
     require('fs').unlinkSync(logFile);
   });
+
+  it('supports --remove-signers, --cosigners, and --master-weight in dry-run plan', () => {
+    const newSigners = VALID_SIGNERS.slice(0, 3).join(',');
+    const oldSigners = VALID_SIGNERS.slice(3, 5).join(',');
+    const r = runScript(
+      `--network testnet --account ${VALID_ACCOUNT} --signers "${newSigners}" --remove-signers "${oldSigners}" --threshold 2 --master-weight 0 --cosigners "guardian1,guardian2" --dry-run`,
+    );
+    expect(r.code).toBe(0);
+    expect(r.stdout).toMatch(/Threshold:\s+2-of-3/);
+    expect(r.stdout).toMatch(/Remove signers \(2\):/);
+    expect(r.stdout).toContain(`${VALID_SIGNERS[3]} (weight=0)`);
+    expect(r.stdout).toMatch(/Co-signers:\s+2 configured/);
+  });
+
+  it('rejects invalid address in --remove-signers', () => {
+    const r = runScript(
+      `--network testnet --account ${VALID_ACCOUNT} --signers "${VALID_SIGNERS[0]}" --remove-signers "BADKEY" --threshold 1 --dry-run`,
+    );
+    expect(r.code).not.toBe(0);
+    expect(r.stderr).toMatch(/Invalid --remove-signers address/);
+  });
+
+  it('rejects out-of-range --master-weight', () => {
+    const r = runScript(
+      `--network testnet --account ${VALID_ACCOUNT} --signers "${VALID_SIGNERS[0]}" --threshold 1 --master-weight 256 --dry-run`,
+    );
+    expect(r.code).not.toBe(0);
+    expect(r.stderr).toMatch(/--master-weight must be an integer between 0 and 255/);
+  });
 });
 
 describe('setup-multisig.sh futurenet integration', () => {

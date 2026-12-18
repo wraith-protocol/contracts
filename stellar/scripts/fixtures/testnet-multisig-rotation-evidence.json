@@ -1,0 +1,482 @@
+{
+  "issue": "#315",
+  "network": "testnet",
+  "networkPassphrase": "Test SDF Network ; September 2015",
+  "horizonUrl": "https://horizon-testnet.stellar.org",
+  "executedAt": "2026-12-18T15:58:41.257Z",
+  "dryRun": false,
+  "productionKeysUsed": false,
+  "authorityAccount": "GAOEUTJWJSSSZJF2KNZBEJHVPBMGIZ6WOLS44ANQ53EUHFJMR5NG5MGO",
+  "authorityExplorerUrl": "https://stellar.expert/explorer/testnet/account/GAOEUTJWJSSSZJF2KNZBEJHVPBMGIZ6WOLS44ANQ53EUHFJMR5NG5MGO",
+  "roles": {
+    "initialAuthority": [
+      {
+        "label": "old-guardian-1",
+        "key": "GAYTJXGTNDHG6NHJFOPW5YBQB3IZHEEWRETRLKDKTE2MSPCAWSQQLJ2W",
+        "weight": 1
+      },
+      {
+        "label": "old-guardian-2",
+        "key": "GCAOGTP7D6O4CL6PKUHUL2O5T2UITUTGBKDGY6ADBREJTARNLRUPZ7NM",
+        "weight": 1
+      },
+      {
+        "label": "old-guardian-3",
+        "key": "GC3ETM2QXUX6TRSLW6UL6ECFKWLTKU64P2IEYZM2J2WD2EDXPIVJRNN3",
+        "weight": 1
+      },
+      {
+        "label": "old-guardian-4",
+        "key": "GD64VHB4CFXUJ76SQEAO2WR3O3653YWCGRXXC5JJCOUII4TKTXVTCKMP",
+        "weight": 1
+      },
+      {
+        "label": "old-guardian-5",
+        "key": "GDSKZU35CKBU5HLMOJGBN4JZHXEFQRJ7T7YX3M3Z3OBYDR3AJHKG3E7Y",
+        "weight": 1
+      }
+    ],
+    "rotatedAuthority": [
+      {
+        "label": "new-guardian-1",
+        "key": "GBVIG6KVW6LBSFUCV2ODK6NL2NHSWR2VILYOZCP4HYR2T6BPYKE74XGJ",
+        "weight": 1
+      },
+      {
+        "label": "new-guardian-2",
+        "key": "GCSWPRVGNU4LGWQ6N3FA3RWH7TEAW6JQ3C2QPFEA4PU275I52QCRQZXE",
+        "weight": 1
+      },
+      {
+        "label": "new-guardian-3",
+        "key": "GCLPQ6OFHPHFEG7MXQ7WLV5FV5POFFZ46XDMNGF6DPIW2PMNVWNQDWXL",
+        "weight": 1
+      },
+      {
+        "label": "new-guardian-4",
+        "key": "GCYMA7CQPMRWQXB3UWT2YD2Q4ENUWBEL4XTZELHPMYV3RWVR4NCYFSUZ",
+        "weight": 1
+      },
+      {
+        "label": "new-guardian-5",
+        "key": "GDKN6P7RMDTW674RPPTRXSUCXVP5UBYP22BV5P6INLIKABO5GZGFASXC",
+        "weight": 1
+      }
+    ],
+    "lostSigner": {
+      "label": "new-guardian-5-lost",
+      "key": "GDKN6P7RMDTW674RPPTRXSUCXVP5UBYP22BV5P6INLIKABO5GZGFASXC",
+      "weight": 1
+    },
+    "replacementSigner": {
+      "label": "recovery-guardian-5",
+      "key": "GCBULM36QJJ6XNBBFYEKYWTZKZOWZBCFVXMPGEHOM2LXDMYUKBOMA6YQ",
+      "weight": 1
+    }
+  },
+  "steps": [
+    {
+      "step": "1-setup-initial-3-of-5",
+      "title": "Configure initial 3-of-5 quorum & disable master key",
+      "expectedOutcome": "tx_success",
+      "actualOutcome": "tx_success",
+      "passed": true,
+      "txHash": "64e0f4f607b052597381b74340e54a256d68609de97bc74b2fd6b135b49d5ee8",
+      "ledger": 6317167,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/64e0f4f607b052597381b74340e54a256d68609de97bc74b2fd6b135b49d5ee8",
+      "unsignedXdrSha256": "3e4353444f76a5c4a9fda5e2dbb02085efdbf97c0d929de00c5f1b4ff032ad5f",
+      "signedXdrSha256": "aeb1044ae05e4b3e30dd7db13f7e18f09083a02fdcbeae1167c0e79c4743c89b",
+      "coSigners": [
+        "authority-master-bootstrap (GAOEUTJWJSSSZJF2KNZBEJHVPBMGIZ6WOLS44ANQ53EUHFJMR5NG5MGO)"
+      ],
+      "snapshotAfter": {
+        "accountId": "GAOEUTJWJSSSZJF2KNZBEJHVPBMGIZ6WOLS44ANQ53EUHFJMR5NG5MGO",
+        "sequence": "27132017078435841",
+        "lastModifiedLedger": 6317167,
+        "masterWeight": 0,
+        "thresholds": {
+          "low": 3,
+          "med": 3,
+          "high": 3
+        },
+        "signers": [
+          {
+            "key": "GAYTJXGTNDHG6NHJFOPW5YBQB3IZHEEWRETRLKDKTE2MSPCAWSQQLJ2W",
+            "weight": 1,
+            "type": "ed25519_public_key"
+          },
+          {
+            "key": "GC3ETM2QXUX6TRSLW6UL6ECFKWLTKU64P2IEYZM2J2WD2EDXPIVJRNN3",
+            "weight": 1,
+            "type": "ed25519_public_key"
+          },
+          {
+            "key": "GCAOGTP7D6O4CL6PKUHUL2O5T2UITUTGBKDGY6ADBREJTARNLRUPZ7NM",
+            "weight": 1,
+            "type": "ed25519_public_key"
+          },
+          {
+            "key": "GD64VHB4CFXUJ76SQEAO2WR3O3653YWCGRXXC5JJCOUII4TKTXVTCKMP",
+            "weight": 1,
+            "type": "ed25519_public_key"
+          },
+          {
+            "key": "GDSKZU35CKBU5HLMOJGBN4JZHXEFQRJ7T7YX3M3Z3OBYDR3AJHKG3E7Y",
+            "weight": 1,
+            "type": "ed25519_public_key"
+          },
+          {
+            "key": "GAOEUTJWJSSSZJF2KNZBEJHVPBMGIZ6WOLS44ANQ53EUHFJMR5NG5MGO",
+            "weight": 0,
+            "type": "ed25519_public_key"
+          }
+        ]
+      }
+    },
+    {
+      "step": "2-handoff-to-new-quorum",
+      "title": "Atomic handoff from old 3-of-5 to new 3-of-5 quorum",
+      "expectedOutcome": "tx_success",
+      "actualOutcome": "tx_success",
+      "passed": true,
+      "txHash": "9fbf20b27548f7a1a95e6975292c2bca45bc3c7f4891d22b80ad9bb10c21c502",
+      "ledger": 6317168,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/9fbf20b27548f7a1a95e6975292c2bca45bc3c7f4891d22b80ad9bb10c21c502",
+      "unsignedXdrSha256": "2d6982243e933db9e0bdddb18d976ce42da090e74f0b89165dfbdc8efc44a8f2",
+      "signedXdrSha256": "dc41fa957bcb03246f6c454ca2e526888ef09fdacd3966dfceefdbf619c225b5",
+      "coSigners": [
+        "old-guardian-1 (GAYTJXGTNDHG6NHJFOPW5YBQB3IZHEEWRETRLKDKTE2MSPCAWSQQLJ2W)",
+        "old-guardian-2 (GCAOGTP7D6O4CL6PKUHUL2O5T2UITUTGBKDGY6ADBREJTARNLRUPZ7NM)",
+        "old-guardian-3 (GC3ETM2QXUX6TRSLW6UL6ECFKWLTKU64P2IEYZM2J2WD2EDXPIVJRNN3)"
+      ],
+      "snapshotAfter": {
+        "accountId": "GAOEUTJWJSSSZJF2KNZBEJHVPBMGIZ6WOLS44ANQ53EUHFJMR5NG5MGO",
+        "sequence": "27132017078435842",
+        "lastModifiedLedger": 6317168,
+        "masterWeight": 0,
+        "thresholds": {
+          "low": 3,
+          "med": 3,
+          "high": 3
+        },
+        "signers": [
+          {
+            "key": "GBVIG6KVW6LBSFUCV2ODK6NL2NHSWR2VILYOZCP4HYR2T6BPYKE74XGJ",
+            "weight": 1,
+            "type": "ed25519_public_key"
+          },
+          {
+            "key": "GCLPQ6OFHPHFEG7MXQ7WLV5FV5POFFZ46XDMNGF6DPIW2PMNVWNQDWXL",
+            "weight": 1,
+            "type": "ed25519_public_key"
+          },
+          {
+            "key": "GCSWPRVGNU4LGWQ6N3FA3RWH7TEAW6JQ3C2QPFEA4PU275I52QCRQZXE",
+            "weight": 1,
+            "type": "ed25519_public_key"
+          },
+          {
+            "key": "GCYMA7CQPMRWQXB3UWT2YD2Q4ENUWBEL4XTZELHPMYV3RWVR4NCYFSUZ",
+            "weight": 1,
+            "type": "ed25519_public_key"
+          },
+          {
+            "key": "GDKN6P7RMDTW674RPPTRXSUCXVP5UBYP22BV5P6INLIKABO5GZGFASXC",
+            "weight": 1,
+            "type": "ed25519_public_key"
+          },
+          {
+            "key": "GAOEUTJWJSSSZJF2KNZBEJHVPBMGIZ6WOLS44ANQ53EUHFJMR5NG5MGO",
+            "weight": 0,
+            "type": "ed25519_public_key"
+          }
+        ]
+      }
+    },
+    {
+      "step": "3a-reject-old-quorum",
+      "title": "Prove old 3-of-5 quorum cannot act after handoff",
+      "expectedOutcome": "tx_bad_auth",
+      "actualOutcome": "tx_bad_auth",
+      "passed": true,
+      "txHash": "a9d8ce15ea1af76d0b2052447aa26a034bee828fede8184ecbbafca88de02017",
+      "ledger": null,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/a9d8ce15ea1af76d0b2052447aa26a034bee828fede8184ecbbafca88de02017",
+      "unsignedXdrSha256": "b50d13ac5d29da610207b5bf596bba8b9d0460ed972d867a7f034efa066cfe90",
+      "signedXdrSha256": "d13e56e355fa44fe53af1f8be9c206866e3809b351013ce64214e8bd2744272d",
+      "coSigners": [
+        "old-guardian-1 (GAYTJXGTNDHG6NHJFOPW5YBQB3IZHEEWRETRLKDKTE2MSPCAWSQQLJ2W)",
+        "old-guardian-2 (GCAOGTP7D6O4CL6PKUHUL2O5T2UITUTGBKDGY6ADBREJTARNLRUPZ7NM)",
+        "old-guardian-3 (GC3ETM2QXUX6TRSLW6UL6ECFKWLTKU64P2IEYZM2J2WD2EDXPIVJRNN3)"
+      ]
+    },
+    {
+      "step": "3b-reject-master-key",
+      "title": "Prove disabled master key cannot act",
+      "expectedOutcome": "tx_bad_auth",
+      "actualOutcome": "tx_bad_auth",
+      "passed": true,
+      "txHash": "e2467cc7a4441a62c7ef26d323f82612b229a3b7014f93040ff8d90772b1bc3d",
+      "ledger": null,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/e2467cc7a4441a62c7ef26d323f82612b229a3b7014f93040ff8d90772b1bc3d",
+      "unsignedXdrSha256": "c0b515952188204355a0c1a52c13f656b1150316d76ec500810901ced41d5fff",
+      "signedXdrSha256": "6bfa8cd2c88bf30a03cfac7849fb9fe018092c70726c2e59b99a2726d9828c20",
+      "coSigners": [
+        "authority-master-disabled (GAOEUTJWJSSSZJF2KNZBEJHVPBMGIZ6WOLS44ANQ53EUHFJMR5NG5MGO)"
+      ]
+    },
+    {
+      "step": "4-new-quorum-operation",
+      "title": "Prove new 3-of-5 quorum performs safe manageData op",
+      "expectedOutcome": "tx_success",
+      "actualOutcome": "tx_success",
+      "passed": true,
+      "txHash": "387bbb91a313746e824797897be57483f7d044978ca997e97d4468a90f304391",
+      "ledger": 6317169,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/387bbb91a313746e824797897be57483f7d044978ca997e97d4468a90f304391",
+      "unsignedXdrSha256": "a9581185b8593705cd460c7e39c8179bb0352a568ecae4013adc277fa78a3c6d",
+      "signedXdrSha256": "925acf32097222ff863cb7354c38d2078ae79bdada55d0c4f451a744b350f105",
+      "coSigners": [
+        "new-guardian-1 (GBVIG6KVW6LBSFUCV2ODK6NL2NHSWR2VILYOZCP4HYR2T6BPYKE74XGJ)",
+        "new-guardian-2 (GCSWPRVGNU4LGWQ6N3FA3RWH7TEAW6JQ3C2QPFEA4PU275I52QCRQZXE)",
+        "new-guardian-4 (GCYMA7CQPMRWQXB3UWT2YD2Q4ENUWBEL4XTZELHPMYV3RWVR4NCYFSUZ)"
+      ]
+    },
+    {
+      "step": "5a-recover-lost-signer",
+      "title": "Replace lost new-guardian-5 with recovery-guardian-5 via 3-of-5",
+      "expectedOutcome": "tx_success",
+      "actualOutcome": "tx_success",
+      "passed": true,
+      "txHash": "99ce5ce9b3351c3ce655d013f161e2eb4448ba42998d50569b3479c557774401",
+      "ledger": 6317170,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/99ce5ce9b3351c3ce655d013f161e2eb4448ba42998d50569b3479c557774401",
+      "unsignedXdrSha256": "e7a1e065b6a001d842b43de97e8359cf27e34b29a5f1399ec0a56424ffe04fa0",
+      "signedXdrSha256": "fafe09ef1b9a6882d36a8ad4c99f8051982d0ba2bbb9684577b7e56a625ba5ad",
+      "coSigners": [
+        "new-guardian-1 (GBVIG6KVW6LBSFUCV2ODK6NL2NHSWR2VILYOZCP4HYR2T6BPYKE74XGJ)",
+        "new-guardian-2 (GCSWPRVGNU4LGWQ6N3FA3RWH7TEAW6JQ3C2QPFEA4PU275I52QCRQZXE)",
+        "new-guardian-3 (GCLPQ6OFHPHFEG7MXQ7WLV5FV5POFFZ46XDMNGF6DPIW2PMNVWNQDWXL)"
+      ],
+      "snapshotAfter": {
+        "accountId": "GAOEUTJWJSSSZJF2KNZBEJHVPBMGIZ6WOLS44ANQ53EUHFJMR5NG5MGO",
+        "sequence": "27132017078435844",
+        "lastModifiedLedger": 6317170,
+        "masterWeight": 0,
+        "thresholds": {
+          "low": 3,
+          "med": 3,
+          "high": 3
+        },
+        "signers": [
+          {
+            "key": "GBVIG6KVW6LBSFUCV2ODK6NL2NHSWR2VILYOZCP4HYR2T6BPYKE74XGJ",
+            "weight": 1,
+            "type": "ed25519_public_key"
+          },
+          {
+            "key": "GCBULM36QJJ6XNBBFYEKYWTZKZOWZBCFVXMPGEHOM2LXDMYUKBOMA6YQ",
+            "weight": 1,
+            "type": "ed25519_public_key"
+          },
+          {
+            "key": "GCLPQ6OFHPHFEG7MXQ7WLV5FV5POFFZ46XDMNGF6DPIW2PMNVWNQDWXL",
+            "weight": 1,
+            "type": "ed25519_public_key"
+          },
+          {
+            "key": "GCSWPRVGNU4LGWQ6N3FA3RWH7TEAW6JQ3C2QPFEA4PU275I52QCRQZXE",
+            "weight": 1,
+            "type": "ed25519_public_key"
+          },
+          {
+            "key": "GCYMA7CQPMRWQXB3UWT2YD2Q4ENUWBEL4XTZELHPMYV3RWVR4NCYFSUZ",
+            "weight": 1,
+            "type": "ed25519_public_key"
+          },
+          {
+            "key": "GAOEUTJWJSSSZJF2KNZBEJHVPBMGIZ6WOLS44ANQ53EUHFJMR5NG5MGO",
+            "weight": 0,
+            "type": "ed25519_public_key"
+          }
+        ]
+      }
+    },
+    {
+      "step": "5b-reject-lost-signer",
+      "title": "Prove lost signer + 2 signers fails quorum (weight 2 < 3)",
+      "expectedOutcome": "tx_bad_auth",
+      "actualOutcome": "tx_bad_auth",
+      "passed": true,
+      "txHash": "c59ccd7aa0876bb9b59611c09c149f66cdde056cee4d9992c637da568618978c",
+      "ledger": null,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/c59ccd7aa0876bb9b59611c09c149f66cdde056cee4d9992c637da568618978c",
+      "unsignedXdrSha256": "4ab1178627fa7990abd633aa6d7f4f60a316a46563b4b13b4af0396b261d31ae",
+      "signedXdrSha256": "b947fda7a6b5e157cafedce9e746d32081f03b4be8702e0ef974d6dd68cad65d",
+      "coSigners": [
+        "new-guardian-1 (GBVIG6KVW6LBSFUCV2ODK6NL2NHSWR2VILYOZCP4HYR2T6BPYKE74XGJ)",
+        "new-guardian-2 (GCSWPRVGNU4LGWQ6N3FA3RWH7TEAW6JQ3C2QPFEA4PU275I52QCRQZXE)",
+        "new-guardian-5-lost (GDKN6P7RMDTW674RPPTRXSUCXVP5UBYP22BV5P6INLIKABO5GZGFASXC)"
+      ]
+    },
+    {
+      "step": "5c-recovery-quorum-op",
+      "title": "Prove recovered quorum including replacement signer succeeds",
+      "expectedOutcome": "tx_success",
+      "actualOutcome": "tx_success",
+      "passed": true,
+      "txHash": "d3e4acb9129027d54b099ecd878f1e2b4d3f8de85442652fd418e0731d099c88",
+      "ledger": 6317171,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/d3e4acb9129027d54b099ecd878f1e2b4d3f8de85442652fd418e0731d099c88",
+      "unsignedXdrSha256": "446980e508bad3624d0b6b989f7bc81fb251cd574e41dd3e501202f0a34cfdf9",
+      "signedXdrSha256": "e011b8c855952fb2f747c44d58883a256cb4588472bc7e0dd219e94a8d8661b9",
+      "coSigners": [
+        "new-guardian-1 (GBVIG6KVW6LBSFUCV2ODK6NL2NHSWR2VILYOZCP4HYR2T6BPYKE74XGJ)",
+        "new-guardian-2 (GCSWPRVGNU4LGWQ6N3FA3RWH7TEAW6JQ3C2QPFEA4PU275I52QCRQZXE)",
+        "recovery-guardian-5 (GCBULM36QJJ6XNBBFYEKYWTZKZOWZBCFVXMPGEHOM2LXDMYUKBOMA6YQ)"
+      ]
+    },
+    {
+      "step": "6a-rollback-to-initial",
+      "title": "Rollback authority to initial 3-of-5 set and clear test data",
+      "expectedOutcome": "tx_success",
+      "actualOutcome": "tx_success",
+      "passed": true,
+      "txHash": "e445d140dd179148e25baa2efe035c52702ecb059caf232bc3a81350537bdfe2",
+      "ledger": 6317172,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/e445d140dd179148e25baa2efe035c52702ecb059caf232bc3a81350537bdfe2",
+      "unsignedXdrSha256": "c6e4e0538cf1be4023bff084efc613b950f796ca6f49f539dc4980186ea561c1",
+      "signedXdrSha256": "39ce357ec8e049be672297f9a0a6e1ef1cf4b33e413ba0cca4918837aa73dc09",
+      "coSigners": [
+        "new-guardian-1 (GBVIG6KVW6LBSFUCV2ODK6NL2NHSWR2VILYOZCP4HYR2T6BPYKE74XGJ)",
+        "new-guardian-3 (GCLPQ6OFHPHFEG7MXQ7WLV5FV5POFFZ46XDMNGF6DPIW2PMNVWNQDWXL)",
+        "recovery-guardian-5 (GCBULM36QJJ6XNBBFYEKYWTZKZOWZBCFVXMPGEHOM2LXDMYUKBOMA6YQ)"
+      ],
+      "snapshotAfter": {
+        "accountId": "GAOEUTJWJSSSZJF2KNZBEJHVPBMGIZ6WOLS44ANQ53EUHFJMR5NG5MGO",
+        "sequence": "27132017078435846",
+        "lastModifiedLedger": 6317172,
+        "masterWeight": 0,
+        "thresholds": {
+          "low": 3,
+          "med": 3,
+          "high": 3
+        },
+        "signers": [
+          {
+            "key": "GAYTJXGTNDHG6NHJFOPW5YBQB3IZHEEWRETRLKDKTE2MSPCAWSQQLJ2W",
+            "weight": 1,
+            "type": "ed25519_public_key"
+          },
+          {
+            "key": "GC3ETM2QXUX6TRSLW6UL6ECFKWLTKU64P2IEYZM2J2WD2EDXPIVJRNN3",
+            "weight": 1,
+            "type": "ed25519_public_key"
+          },
+          {
+            "key": "GCAOGTP7D6O4CL6PKUHUL2O5T2UITUTGBKDGY6ADBREJTARNLRUPZ7NM",
+            "weight": 1,
+            "type": "ed25519_public_key"
+          },
+          {
+            "key": "GD64VHB4CFXUJ76SQEAO2WR3O3653YWCGRXXC5JJCOUII4TKTXVTCKMP",
+            "weight": 1,
+            "type": "ed25519_public_key"
+          },
+          {
+            "key": "GDSKZU35CKBU5HLMOJGBN4JZHXEFQRJ7T7YX3M3Z3OBYDR3AJHKG3E7Y",
+            "weight": 1,
+            "type": "ed25519_public_key"
+          },
+          {
+            "key": "GAOEUTJWJSSSZJF2KNZBEJHVPBMGIZ6WOLS44ANQ53EUHFJMR5NG5MGO",
+            "weight": 0,
+            "type": "ed25519_public_key"
+          }
+        ]
+      }
+    },
+    {
+      "step": "6b-reject-rolled-out-quorum",
+      "title": "Prove rolled-out quorum cannot act after rollback",
+      "expectedOutcome": "tx_bad_auth",
+      "actualOutcome": "tx_bad_auth",
+      "passed": true,
+      "txHash": "cf740100a67ce769d7d55cf3d0fc5d15c63a42c942e937dc96fde2f812ed6dac",
+      "ledger": null,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/cf740100a67ce769d7d55cf3d0fc5d15c63a42c942e937dc96fde2f812ed6dac",
+      "unsignedXdrSha256": "43626aacb890872951c9bfc8fd6a4e43a2c22ac4dacdddd706dfba1d476ab446",
+      "signedXdrSha256": "e6f44f5004777d1b19a71451dc7e63ececc9c3dcd7597842a4e526e0f7794aba",
+      "coSigners": [
+        "new-guardian-1 (GBVIG6KVW6LBSFUCV2ODK6NL2NHSWR2VILYOZCP4HYR2T6BPYKE74XGJ)",
+        "new-guardian-2 (GCSWPRVGNU4LGWQ6N3FA3RWH7TEAW6JQ3C2QPFEA4PU275I52QCRQZXE)",
+        "recovery-guardian-5 (GCBULM36QJJ6XNBBFYEKYWTZKZOWZBCFVXMPGEHOM2LXDMYUKBOMA6YQ)"
+      ]
+    },
+    {
+      "step": "6c-post-rollback-verify",
+      "title": "Prove restored initial quorum can execute safe check",
+      "expectedOutcome": "tx_success",
+      "actualOutcome": "tx_success",
+      "passed": true,
+      "txHash": "ffe3df8364c20734d8986a266d3e16b30c42d895da6f81e945a8635c97066f7f",
+      "ledger": 6317173,
+      "explorerUrl": "https://stellar.expert/explorer/testnet/tx/ffe3df8364c20734d8986a266d3e16b30c42d895da6f81e945a8635c97066f7f",
+      "unsignedXdrSha256": "72910f22d475369a2062d27a8d17c0968909e9b560d59a4cdb629da7e37f8826",
+      "signedXdrSha256": "9a525f81064808b84791d97c70bc54b28be9739b673a1bdde5ede3ce0e7980db",
+      "coSigners": [
+        "old-guardian-1 (GAYTJXGTNDHG6NHJFOPW5YBQB3IZHEEWRETRLKDKTE2MSPCAWSQQLJ2W)",
+        "old-guardian-2 (GCAOGTP7D6O4CL6PKUHUL2O5T2UITUTGBKDGY6ADBREJTARNLRUPZ7NM)",
+        "old-guardian-3 (GC3ETM2QXUX6TRSLW6UL6ECFKWLTKU64P2IEYZM2J2WD2EDXPIVJRNN3)"
+      ],
+      "snapshotAfter": {
+        "accountId": "GAOEUTJWJSSSZJF2KNZBEJHVPBMGIZ6WOLS44ANQ53EUHFJMR5NG5MGO",
+        "sequence": "27132017078435847",
+        "lastModifiedLedger": 6317173,
+        "masterWeight": 0,
+        "thresholds": {
+          "low": 3,
+          "med": 3,
+          "high": 3
+        },
+        "signers": [
+          {
+            "key": "GAYTJXGTNDHG6NHJFOPW5YBQB3IZHEEWRETRLKDKTE2MSPCAWSQQLJ2W",
+            "weight": 1,
+            "type": "ed25519_public_key"
+          },
+          {
+            "key": "GC3ETM2QXUX6TRSLW6UL6ECFKWLTKU64P2IEYZM2J2WD2EDXPIVJRNN3",
+            "weight": 1,
+            "type": "ed25519_public_key"
+          },
+          {
+            "key": "GCAOGTP7D6O4CL6PKUHUL2O5T2UITUTGBKDGY6ADBREJTARNLRUPZ7NM",
+            "weight": 1,
+            "type": "ed25519_public_key"
+          },
+          {
+            "key": "GD64VHB4CFXUJ76SQEAO2WR3O3653YWCGRXXC5JJCOUII4TKTXVTCKMP",
+            "weight": 1,
+            "type": "ed25519_public_key"
+          },
+          {
+            "key": "GDSKZU35CKBU5HLMOJGBN4JZHXEFQRJ7T7YX3M3Z3OBYDR3AJHKG3E7Y",
+            "weight": 1,
+            "type": "ed25519_public_key"
+          },
+          {
+            "key": "GAOEUTJWJSSSZJF2KNZBEJHVPBMGIZ6WOLS44ANQ53EUHFJMR5NG5MGO",
+            "weight": 0,
+            "type": "ed25519_public_key"
+          }
+        ]
+      }
+    }
+  ],
+  "artifacts": {
+    "stellar/scripts/setup-multisig.sh": "be952366e2bba0f7c533b93d82eae60472e6c181437851ddf6b868ff6efa6d33",
+    "stellar/scripts/rehearse-multisig-rotation.ts": "c965fce41df17eecc1872414d6bfb2e64acbf749ed798eb9c03fb8c8d7d61f98"
+  },
+  "secretsRedacted": true
+}

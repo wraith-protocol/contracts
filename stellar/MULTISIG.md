@@ -365,19 +365,25 @@ to "restart cleanly" — cancelling resets the 7 days.
 
 ## Script Reference
 
+See [`MULTISIG_ROTATION_DRILL.md`](./MULTISIG_ROTATION_DRILL.md) for the live public testnet authority rotation, lost-signer recovery, and rollback rehearsal transcript and redacted operator runbook (`#315`).
+
 ```
 ./setup-multisig.sh [OPTIONS]
 
 Required:
-  --network    <testnet|futurenet|mainnet>
-  --account    <G... account to configure>
-  --signers    <comma-separated G... signer addresses>
-  --threshold  <integer M, must be ≤ number of signers>
+  --network         <testnet|futurenet|mainnet>
+  --account         <G... account to configure>
+  --signers         <comma-separated G... signer addresses>
+  --threshold       <integer M, must be ≤ number of signers>
 
 Optional:
-  --dry-run    Print plan without submitting any transaction
-  --identity   <stellar identity name>  (default: $STELLAR_IDENTITY or "default")
-  --log-file   <path>                   (default: multisig-setup.log)
+  --remove-signers  <comma-separated G... signer addresses to revoke (weight 0)>
+  --master-weight   <0-255 weight for master key; default: 0>
+  --cosigners       <comma-separated stellar identity names for M-of-N signing>
+  --evidence-file   <path to write redacted JSON rotation evidence>
+  --dry-run         Print plan without submitting any transaction
+  --identity        <stellar identity name>  (default: $STELLAR_IDENTITY or "default")
+  --log-file        <path>                   (default: multisig-setup.log)
 ```
 
 Exit codes: `0` = success / dry-run OK, `1` = validation error or submission failure.
