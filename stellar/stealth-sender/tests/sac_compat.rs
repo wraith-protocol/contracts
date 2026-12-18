@@ -589,8 +589,9 @@ fn test_policy_allowlist_enforcement() {
 // The mock chosen matches the flag profile reported by Stellar Expert for
 // each asset on testnet as of 2026-06-01 (see the audit doc for citations).
 //
-// To run against a live testnet set STELLAR_TESTNET_RPC_URL and
-// FUTURENET_SECRET in the environment and use the integration-tests crate.
+// None of the tests in this file reads a live network. The optional live probe
+// (job `sac-live-probe` in .github/workflows/sac-smoke.yml) checks the public
+// RPC separately and never gates this suite.
 
 // ── 11. USDC (Circle) — standard issued, no flags ────────────────────────────
 
@@ -759,4 +760,165 @@ fn blnd_testnet_send_succeeds() {
     assert_eq!(token_client.balance(&h.stealth), 1_000_000_0000000);
     h.assert_announced();
     // EMPIRICAL: BLND on testnet matches the audit matrix prediction — SUPPORTED.
+}
+
+// ── 16. Built-in Stellar Asset Contract (the host's real SAC) ─────────────────────────
+//
+// Every other variant above uses a hand-written mock. This one runs the send()
+// flow against the SAC implementation that ships inside the Soroban host, so a
+// change in real SAC behaviour (for example after a soroban-sdk bump) fails here
+// even though the mocks, which only mirror it, would keep passing.
+
+#[test]
+fn real_sac_standard_send_succeeds() {
+    let h = Harness::new();
+    let issuer = Address::generate(&h.env);
+    let token_id = h.env.register_stellar_asset_contract_v2(issuer).address();
+    soroban_sdk::token::StellarAssetClient::new(&h.env, &token_id).mint(&h.sender, &1_000);
+    let token_client = soroban_sdk::token::Client::new(&h.env, &token_id);
+
+    h.sender_client()
+        .send(&h.sender, &token_id, &500, &1, &h.stealth, &h.epk, &h.meta);
+
+    assert_eq!(token_client.balance(&h.stealth), 500);
+    assert_eq!(token_client.balance(&h.sender), 500);
+    h.assert_announced();
+}
+
+// ── Matrix guard ───────────────────────────────────────────────────────────────────────
+//
+// tests/fixtures/sac_matrix.txt names the protocol and every asset variant this
+// suite covers. These tests keep it honest: the fixture and the tests above must
+// list exactly the same variants, so one cannot be added, renamed or dropped
+// without the other (and without a reviewer seeing the matrix change).
+
+const MATRIX_FIXTURE: &str = include_str!("fixtures/sac_matrix.txt");
+const THIS_FILE: &str = include_str!("sac_compat.rs");
+const WORKSPACE_MANIFEST: &str = include_str!("../../Cargo.toml");
+
+const VERDICTS: [&str; 4] = ["SUPPORTED", "UNSUPPORTED", "BLOCKED", "POLICY"];
+
+/// Returns the fixture's `protocol:` header and its table rows (the column
+/// header row is skipped). Each row is split into its cells.
+fn parse_matrix() -> (u32, std::vec::Vec<std::vec::Vec<std::string::String>>) {
+    let mut protocol = None;
+    let mut rows = std::vec::Vec::new();
+    let mut in_table = false;
+    let mut skipped_column_header = false;
+
+    for line in MATRIX_FIXTURE.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line == "---" {
+            in_table = true;
+            continue;
+        }
+        if !in_table {
+            if let Some(value) = line.strip_prefix("protocol:") {
+                protocol = Some(
+                    value
+                        .trim()
+                        .parse::<u32>()
+                        .expect("protocol must be a number"),
+                );
+            }
+            continue;
+        }
+        if !skipped_column_header {
+            skipped_column_header = true;
+            continue;
+        }
+        rows.push(line.split(" | ").map(|cell| cell.trim().into()).collect());
+    }
+
+    (protocol.expect("fixture must declare `protocol:`"), rows)
+}
+
+/// Names of the variant tests in this file: every `#[test]` function except the
+/// guard tests themselves.
+fn variant_tests_in_source() -> std::vec::Vec<std::string::String> {
+    let mut names = std::vec::Vec::new();
+    let mut previous_was_test_attribute = false;
+
+    for line in THIS_FILE.lines() {
+        let line = line.trim();
+        if previous_was_test_attribute {
+            if let Some(rest) = line.strip_prefix("fn ") {
+                let name = rest.split('(').next().unwrap_or("").trim();
+                if !name.starts_with("matrix_fixture_") {
+                    names.push(name.into());
+                }
+            }
+        }
+        previous_was_test_attribute = line == "#[test]";
+    }
+
+    names
+}
+
+#[test]
+fn matrix_fixture_names_every_variant_test() {
+    use std::collections::BTreeSet;
+
+    let (_, rows) = parse_matrix();
+    let in_matrix: BTreeSet<&str> = rows.iter().map(|row| row[0].as_str()).collect();
+    let source_names = variant_tests_in_source();
+    let in_source: BTreeSet<&str> = source_names.iter().map(|name| name.as_str()).collect();
+
+    assert_eq!(
+        in_matrix.len(),
+        rows.len(),
+        "sac_matrix.txt lists a test twice"
+    );
+    let untracked: std::vec::Vec<_> = in_source.difference(&in_matrix).collect();
+    assert!(
+        untracked.is_empty(),
+        "tests with no row in tests/fixtures/sac_matrix.txt: {untracked:?}"
+    );
+    let stale: std::vec::Vec<_> = in_matrix.difference(&in_source).collect();
+    assert!(
+        stale.is_empty(),
+        "rows in tests/fixtures/sac_matrix.txt with no test in sac_compat.rs: {stale:?}"
+    );
+}
+
+#[test]
+fn matrix_fixture_rows_are_complete() {
+    let (_, rows) = parse_matrix();
+
+    assert!(!rows.is_empty(), "sac_matrix.txt has no rows");
+    for row in &rows {
+        assert_eq!(row.len(), 5, "row must have 5 cells: {row:?}");
+        assert!(
+            row.iter().all(|cell| !cell.is_empty()),
+            "empty cell in row: {row:?}"
+        );
+        assert!(
+            VERDICTS.contains(&row[4].as_str()),
+            "verdict must be one of {VERDICTS:?}: {row:?}"
+        );
+    }
+}
+
+#[test]
+fn matrix_fixture_protocol_matches_soroban_sdk() {
+    let (protocol, _) = parse_matrix();
+    let version = WORKSPACE_MANIFEST
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("soroban-sdk = \""))
+        .and_then(|rest| rest.split('"').next())
+        .expect("stellar/Cargo.toml must pin soroban-sdk");
+    let major: u32 = version
+        .split('.')
+        .next()
+        .and_then(|major| major.parse().ok())
+        .expect("soroban-sdk version must start with a number");
+
+    assert_eq!(
+        protocol, major,
+        "sac_matrix.txt says protocol {protocol} but soroban-sdk is {version}; \
+         re-run the matrix on the new SDK and update the fixture"
+    );
 }

@@ -1,23 +1,83 @@
 name: SAC Integration Smoke Tests
 
+# The SAC compatibility matrix (stellar/stealth-sender/tests/sac_compat.rs) runs
+# entirely in the in-process Soroban test environment: no test in it reads a live
+# network. A failure there is therefore a real regression, never a flaky network,
+# so it blocks (no continue-on-error) and runs on every Stellar change as well as
+# weekly.
+#
+#   sac-compat-local   blocking. Runs the fixture-backed matrix. The only step that
+#                      needs a network is the dependency download; it is retried a
+#                      bounded number of times and a failure there is reported as
+#                      "network failure", never counted as a pass.
+#   sac-live-probe     optional and never blocking. Asks the public Soroban RPC
+#                      whether it is up and which protocol it runs. Scheduled and
+#                      manual runs only, so it cannot hold up a pull request.
+#
+# Reproduce the blocking job locally:  bash .github/scripts/sac_smoke.sh
+# To make it a required check, add "SAC Integration Smoke Tests / SAC compat (local matrix)"
+# to the branch protection rules (a repository setting, not something this file
+# can do).
+
 on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
   schedule:
     - cron: "0 4 * * 1"   # Weekly, Monday 4am UTC
   workflow_dispatch:       # Manual trigger
+
+permissions:
+  contents: read
 
 # Reviewed toolchain pins. Bump them only through the process in SUPPLY_CHAIN.md.
 env:
   RUST_TOOLCHAIN: '1.98.1'
 
 jobs:
-  sac-smoke:
-    name: SAC compat smoke (allow-flaky)
+  changes:
+    # Path filtering happens here, inside the workflow, so that a pull request
+    # which does not touch Stellar code gets a skipped (passing) job instead of a
+    # required check that never reports.
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    continue-on-error: true   # allow-flaky: network tests are best-effort
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      stellar: ${{ steps.filter.outputs.stellar }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        with:
+          filters: |
+            stellar:
+              - 'stellar/**'
+              - '.github/workflows/sac-smoke.yml'
+              - '.github/scripts/sac_smoke.sh'
+              - '.github/scripts/sac_live_probe.py'
+              - '.github/scripts/test_sac_live_probe.py'
 
+  sac-compat-local:
+    name: SAC compat (local matrix)
+    needs: changes
+    # Always on scheduled and manual runs; on push and pull requests only when
+    # Stellar code or this gate changed.
+    if: >-
+      ${{ !cancelled() && (
+        github.event_name == 'schedule' ||
+        github.event_name == 'workflow_dispatch' ||
+        needs.changes.outputs.stellar == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     defaults:
       run:
-        working-directory: stellar
+        # An explicit shell adds `-o pipefail`. Without it a piped command such as
+        # `cargo test | tee` reports tee's exit status, so a failing test would
+        # pass its step.
+        shell: bash
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,8 +96,8 @@ jobs:
           key: ${{ runner.os }}-cargo-sac-${{ hashFiles('stellar/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-sac-
 
-      - name: Run SAC compat tests
-        run: cargo test --package stealth-sender --test sac_compat -- --nocapture 2>&1 | tee sac-test-results.txt
+      - name: Run SAC compatibility matrix
+        run: bash .github/scripts/sac_smoke.sh
 
       - name: Upload test results
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -45,3 +105,22 @@ jobs:
         with:
           name: sac-compat-test-results
           path: stellar/sac-test-results.txt
+          if-no-files-found: ignore
+
+  sac-live-probe:
+    name: SAC live probe (optional, never blocking)
+    # Not a pull_request job, so a failure here can never hold up a merge. A red
+    # run means the probe itself says why: network-unreachable (infrastructure),
+    # rpc-unhealthy, or inconclusive. The blocking job above is independent.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Probe self-test (offline)
+        run: python3 .github/scripts/test_sac_live_probe.py
+
+      - name: Probe the live Soroban RPC
+        run: python3 .github/scripts/sac_live_probe.py

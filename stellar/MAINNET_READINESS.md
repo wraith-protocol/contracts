@@ -12,6 +12,9 @@ This document tracks the requirements and status for launching the Stellar Smart
 - [ ] **Property-based Fuzz Tests**: Fuzz tests running nightly with no failures for 30 days. [#05](#05)
 - [ ] **Wasm Size Budget**: Size budget under threshold for every contract. [#17](#17)
 - [ ] **SAC Compatibility Matrix**: Signed off for current protocol version. [#15](#15)
+  - Matrix of protocol and asset variants: [`stealth-sender/tests/fixtures/sac_matrix.txt`](./stealth-sender/tests/fixtures/sac_matrix.txt), backed by [`audits/2026-06-sac-compatibility.md`](./audits/2026-06-sac-compatibility.md)
+  - CI gate: the `SAC Integration Smoke Tests / SAC compat (local matrix)` job runs the matrix on every Stellar change and weekly, and fails on a regression. It has no `continue-on-error`; a failed dependency download is retried a bounded number of times and reported as a network failure, never as a pass. Reproduce it from the repository root with `bash .github/scripts/sac_smoke.sh`. A repository admin still has to add it to the required status checks.
+  - The matrix runs against protocol 22 (soroban-sdk 22.x). The optional weekly live probe (`SAC live probe`, never blocking) reports the protocol the public network runs, so a gap shows up before sign-off.
 - [ ] **Reproducible Build Attestation**: CI pipeline verified and reproducible. [#18](#18)
 
 ---
