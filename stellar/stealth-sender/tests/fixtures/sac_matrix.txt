@@ -1,0 +1,46 @@
+# SAC compatibility matrix for stealth-sender.
+#
+# This file names every protocol and asset variant the local SAC compatibility
+# suite (tests/sac_compat.rs) covers. It is the single list that:
+#   - the guard tests at the bottom of sac_compat.rs check against the real tests,
+#     so a variant cannot be added or dropped without updating this file, and
+#   - .github/scripts/sac_smoke.sh renders into the CI job summary.
+#
+# Every row runs in the in-process Soroban test environment against a mock token
+# from tests/mocks/ (or, for the last row, the host's built-in Stellar Asset
+# Contract). Nothing here reads a live network. The real-asset rows (USDC, EURC,
+# AQUA, MOBI, BLND) use the mock that matches the flag profile recorded in
+# stellar/audits/2026-06-sac-compatibility.md.
+#
+# protocol:  the Soroban protocol line the suite executes against. It must equal
+#            the major version of soroban-sdk in stellar/Cargo.toml (checked by
+#            matrix_fixture_protocol_matches_soroban_sdk).
+# verdict:   the audit's verdict for that asset variant. SUPPORTED, UNSUPPORTED or
+#            BLOCKED as in the audit's Asset Matrix; POLICY for the allowlist test.
+#
+# Table format: one row per test, cells separated by " | ".
+protocol: 22
+sdk: soroban-sdk 22.x (stellar/Cargo.toml, [workspace.dependencies])
+audit: stellar/audits/2026-06-sac-compatibility.md
+---
+test | asset variant | issuer flags | local outcome | verdict
+native_xlm_send_succeeds | Native XLM (simulated by a standard token) | none | send succeeds and is announced | SUPPORTED
+standard_issued_send_succeeds | Standard issued asset | none | send succeeds and is announced | SUPPORTED
+auth_required_send_fails_without_authorization | AUTH_REQUIRED, stealth address not authorized | AUTH_REQUIRED | send fails, nothing announced | BLOCKED
+auth_required_send_succeeds_when_pre_authorized | AUTH_REQUIRED, stealth address pre-authorized | AUTH_REQUIRED | send succeeds and is announced | UNSUPPORTED
+auth_revocable_send_succeeds_then_issuer_freezes | AUTH_REVOCABLE | AUTH_REVOCABLE | send succeeds, issuer can freeze afterwards | UNSUPPORTED
+clawback_send_succeeds_then_issuer_claws_back | AUTH_CLAWBACK_ENABLED | AUTH_CLAWBACK_ENABLED | send succeeds, issuer can claw back afterwards | UNSUPPORTED
+immutable_safe_send_succeeds | AUTH_IMMUTABLE without AUTH_REQUIRED | AUTH_IMMUTABLE | send succeeds and is announced | SUPPORTED
+immutable_auth_required_send_fails_permanently | AUTH_IMMUTABLE with AUTH_REQUIRED | AUTH_IMMUTABLE + AUTH_REQUIRED | send fails permanently | BLOCKED
+fee_token_send_rejected_before_announcement | Soroban token that keeps a transfer fee | custom token | rejected (ReceivedAmountMismatch), nothing announced | BLOCKED
+fee_token_batch_send_rejected_before_announcement | Fee token, batch send | custom token | whole batch rejected and rolled back | BLOCKED
+fee_token_batch_send_to_funded_address_rejected | Fee token, batch to an address that already holds funds | custom token | whole batch rejected and rolled back | BLOCKED
+fee_token_send_with_protocol_fee_rolls_back_fee_transfer | Fee token with a protocol fee set | custom token | rejected, protocol fee transfer rolled back | BLOCKED
+over_crediting_token_send_rejected_before_announcement | Soroban token that credits more than it is sent | custom token | rejected (ReceivedAmountMismatch), nothing announced | BLOCKED
+test_policy_allowlist_enforcement | WraithAssetPolicy allowlist | asset policy | tokens off the allowlist rejected (TokenNotAllowed) | POLICY
+usdc_testnet_send_succeeds | USDC (Circle) | none | send succeeds and is announced | SUPPORTED
+eurc_testnet_send_succeeds | EURC (Circle) | none | send succeeds and is announced | SUPPORTED
+aqua_testnet_send_succeeds | AQUA (AquaLabs) | none | send succeeds and is announced | SUPPORTED
+mobi_testnet_send_succeeds_but_issuer_can_freeze | MOBI (Mobius) | AUTH_REVOCABLE | send succeeds, issuer can freeze afterwards | UNSUPPORTED
+blnd_testnet_send_succeeds | BLND (Blend Finance) | none | send succeeds and is announced | SUPPORTED
+real_sac_standard_send_succeeds | Built-in Stellar Asset Contract (host implementation) | none | send succeeds and is announced | SUPPORTED
