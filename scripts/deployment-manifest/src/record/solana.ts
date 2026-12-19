@@ -1,22 +1,56 @@
 import { base64 } from '@scure/base';
 import { sha256Hex } from '../hash.js';
 import type { Contract } from '../manifest.js';
+import { UPGRADEABLE_LOADER } from '../solana-address.js';
 import { isoFromSeconds, jsonRpc } from './rpc.js';
 
 interface ParsedAccount<T> {
   value: { owner: string; data: { parsed: { info: T } } } | null;
 }
 
-const UPGRADEABLE_LOADER = 'BPFLoaderUpgradeab1e11111111111111111111111';
-
 export const solanaNetworkId = (rpc: string) => jsonRpc<string>(rpc, 'getGenesisHash', []);
 
-/** Hash as `solana-verify get-program-hash` does: sha256 of the ELF with trailing zero padding removed. */
-function programHash(programDataBase64: string): string {
-  const raw = base64.decode(programDataBase64);
+/**
+ * The program ELF as `solana-verify get-program-hash` hashes it: trailing zero
+ * padding removed. The loader pads the ProgramData account to its allocated size,
+ * so the same ELF reads back with however many zeros the deployment reserved.
+ */
+export function normalizeProgramElf(raw: Uint8Array): Uint8Array {
   let end = raw.length;
   while (end > 0 && raw[end - 1] === 0) end--;
-  return sha256Hex(raw.subarray(0, end));
+  return raw.subarray(0, end);
+}
+
+export interface ProgramAccount {
+  programData: string;
+  slot: number;
+  authority: string | null;
+  /** The ProgramData account's ELF bytes, as stored (zero-padded). */
+  elf: Uint8Array;
+}
+
+/** Read an upgradeable program and its ProgramData account. */
+export async function readProgramAccount(rpc: string, programId: string): Promise<ProgramAccount> {
+  const program = await jsonRpc<ParsedAccount<{ programData: string }>>(rpc, 'getAccountInfo', [
+    programId,
+    { encoding: 'jsonParsed' },
+  ]);
+  if (!program.value) throw new Error(`program ${programId} not found`);
+  if (program.value.owner !== UPGRADEABLE_LOADER) {
+    throw new Error(`${programId} is not owned by the upgradeable BPF loader`);
+  }
+  const programData = program.value.data.parsed.info.programData;
+  const data = await jsonRpc<
+    ParsedAccount<{ slot: number; authority: string | null; data: [string, string] }>
+  >(rpc, 'getAccountInfo', [programData, { encoding: 'jsonParsed' }]);
+  if (!data.value) throw new Error(`program data ${programData} not found`);
+  const info = data.value.data.parsed.info;
+  return {
+    programData,
+    slot: info.slot,
+    authority: info.authority ?? null,
+    elf: base64.decode(info.data[0]),
+  };
 }
 
 export async function recordSolanaProgram(
@@ -24,33 +58,26 @@ export async function recordSolanaProgram(
   name: string,
   programId: string,
 ): Promise<Omit<Contract, 'version' | 'sourceCommit'>> {
-  const program = await jsonRpc<ParsedAccount<{ programData: string }>>(rpc, 'getAccountInfo', [
-    programId,
-    { encoding: 'jsonParsed' },
-  ]);
-  if (!program.value) throw new Error(`${name}: program ${programId} not found`);
-  if (program.value.owner !== UPGRADEABLE_LOADER) {
-    throw new Error(`${name}: ${programId} is not owned by the upgradeable BPF loader`);
+  let account: ProgramAccount;
+  try {
+    account = await readProgramAccount(rpc, programId);
+  } catch (err) {
+    throw new Error(`${name}: ${(err as Error).message}`);
   }
-  const programData = program.value.data.parsed.info.programData;
-  const data = await jsonRpc<
-    ParsedAccount<{ slot: number; authority: string | null; data: [string, string] }>
-  >(rpc, 'getAccountInfo', [programData, { encoding: 'jsonParsed' }]);
-  const info = data.value!.data.parsed.info;
-  const blockTime = await jsonRpc<number | null>(rpc, 'getBlockTime', [info.slot]).catch(
+  const blockTime = await jsonRpc<number | null>(rpc, 'getBlockTime', [account.slot]).catch(
     () => null,
   );
 
   return {
     name,
     id: programId,
-    artifactHash: { algorithm: 'sha256', value: programHash(info.data[0]) },
+    artifactHash: { algorithm: 'sha256', value: sha256Hex(normalizeProgramElf(account.elf)) },
     deployment: {
-      height: info.slot,
+      height: account.slot,
       txHash: null,
-      deployer: info.authority ?? null,
+      deployer: account.authority,
       timestamp: blockTime === null ? null : isoFromSeconds(blockTime),
     },
-    solana: { programData, upgradeAuthority: info.authority ?? null },
+    solana: { programData: account.programData, upgradeAuthority: account.authority },
   };
 }
