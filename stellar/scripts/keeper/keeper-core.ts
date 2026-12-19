@@ -13,13 +13,35 @@
 import { createHash } from 'crypto';
 import * as fs from 'fs';
 
+export const MAX_BULK_RENEW_BATCH_SIZE = 20; // Matches BULK_LIMIT in stellar/wraith-names/src/lib.rs
+export const DEFAULT_BATCH_SIZE = MAX_BULK_RENEW_BATCH_SIZE;
+export const DEFAULT_THRESHOLD_LEDGERS = 17_280; // ~1 day at 5s/ledger
+export const DEFAULT_EXTEND_TO_LEDGERS = 518_400; // ~30 days at 5s/ledger
+export const BASE_TX_FEE_STROOPS = 100; // 0.00001 XLM per Stellar transaction
+export const ESTIMATED_RESOURCE_FEE_PER_NAME_STROOPS = 200; // 0.00002 XLM per name extended
+export const STROOPS_PER_XLM = 10_000_000;
+export const LEDGERS_PER_YEAR = 6_307_200; // 365 * 86,400 / 5s per ledger
+
 export class KeeperError extends Error {
   constructor(
     public readonly stage: 'config' | 'enumeration' | 'ttl-read' | 'submission',
     message: string,
+    public readonly report?: KeeperReport,
   ) {
     super(message);
     this.name = 'KeeperError';
+  }
+}
+
+export class RpcSubmissionError extends Error {
+  constructor(
+    message: string,
+    /** True only when sendTransaction accepted the transaction onto the network. */
+    public readonly submitted: boolean,
+    public readonly txHash?: string,
+  ) {
+    super(message);
+    this.name = 'RpcSubmissionError';
   }
 }
 
@@ -53,6 +75,12 @@ export interface KeeperRpc {
    * `extendTo` is a TTL in ledgers counted from the current ledger (not a ledger sequence).
    */
   extendName(name: string, extendTo: number): Promise<string>;
+  /**
+   * Optional bounded atomic batch renewal via `bulk_renew(names, extendTo)`.
+   * Contract enforces `names.length <= MAX_BULK_RENEW_BATCH_SIZE` (20) and reverts
+   * the entire batch if any name is missing or retired.
+   */
+  bulkRenew?(names: string[], extendTo: number): Promise<string>;
 }
 
 export interface KeeperOptions {
@@ -61,6 +89,8 @@ export interface KeeperOptions {
   /** TTL, in ledgers from now, to extend to (relative, not an absolute ledger). */
   extendTo: number;
   dryRun: boolean;
+  /** Maximum names per `bulk_renew` transaction (1..MAX_BULK_RENEW_BATCH_SIZE). Defaults to 20. */
+  batchSize?: number;
   /** First ledger to read events from (e.g. the contract deployment ledger). */
   startLedger?: number;
   /** Names from an off-chain index (e.g. the indexer), merged with events. */
@@ -74,12 +104,130 @@ export interface NameStatus {
   atRisk: boolean;
 }
 
+export interface NameExtensionOutcome {
+  name: string;
+  status: 'extended' | 'failed';
+  mode: 'bulk' | 'single';
+  txHash?: string;
+  error?: string;
+}
+
 export interface KeeperReport {
   latestLedger: number;
   total: number;
   atRisk: number;
+  batchSize: number;
+  effectiveBatchSize: number;
+  transactionsAttempted: number;
+  transactionsSubmitted: number;
+  transactionsSucceeded: number;
+  operationsAttempted: number;
+  operationsSucceeded: number;
   extended: { name: string; txHash: string }[];
+  failed: { name: string; error: string }[];
+  outcomes: NameExtensionOutcome[];
   dryRun: boolean;
+}
+
+export interface CostEstimateInput {
+  namesCount: number;
+  batchSize?: number;
+  threshold?: number;
+  extendTo?: number;
+  baseTxFeeStroops?: number;
+  resourceFeePerNameStroops?: number;
+}
+
+export interface CostEstimate {
+  namesCount: number;
+  batchSize: number;
+  transactionsPerCycle: number;
+  bulkTransactionsPerCycle: number;
+  singleTransactionsPerCycle: number;
+  operationsPerCycle: number;
+  cycleIntervalLedgers: number;
+  cyclesPerYear: number;
+  txFeeStroopsPerCycle: number;
+  resourceFeeStroopsPerCycle: number;
+  totalStroopsPerCycle: number;
+  totalXlmPerCycle: number;
+  costPerNamePerCycleXlm: number;
+  annualTotalXlm: number;
+  annualCostPerNameXlm: number;
+}
+
+export function estimateKeeperCost(input: CostEstimateInput): CostEstimate {
+  const {
+    namesCount,
+    batchSize = DEFAULT_BATCH_SIZE,
+    threshold = DEFAULT_THRESHOLD_LEDGERS,
+    extendTo = DEFAULT_EXTEND_TO_LEDGERS,
+    baseTxFeeStroops = BASE_TX_FEE_STROOPS,
+    resourceFeePerNameStroops = ESTIMATED_RESOURCE_FEE_PER_NAME_STROOPS,
+  } = input;
+
+  if (!Number.isInteger(namesCount) || namesCount < 0) {
+    throw new KeeperError('config', `namesCount must be a non-negative integer, got ${namesCount}`);
+  }
+  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > MAX_BULK_RENEW_BATCH_SIZE) {
+    throw new KeeperError(
+      'config',
+      `batch-size must be an integer between 1 and ${MAX_BULK_RENEW_BATCH_SIZE}, got ${batchSize}`,
+    );
+  }
+  if (!Number.isInteger(threshold) || threshold <= 0) {
+    throw new KeeperError('config', `threshold must be a positive integer, got ${threshold}`);
+  }
+  if (!Number.isInteger(extendTo) || extendTo <= threshold) {
+    throw new KeeperError(
+      'config',
+      `extend-to (${extendTo}) must be an integer greater than threshold (${threshold})`,
+    );
+  }
+  if (!Number.isFinite(baseTxFeeStroops) || baseTxFeeStroops < 0) {
+    throw new KeeperError('config', `baseTxFeeStroops must be a non-negative finite number, got ${baseTxFeeStroops}`);
+  }
+  if (!Number.isFinite(resourceFeePerNameStroops) || resourceFeePerNameStroops < 0) {
+    throw new KeeperError(
+      'config',
+      `resourceFeePerNameStroops must be a non-negative finite number, got ${resourceFeePerNameStroops}`,
+    );
+  }
+
+  const transactionsPerCycle = namesCount === 0 ? 0 : Math.ceil(namesCount / batchSize);
+  const bulkTransactionsPerCycle =
+    batchSize === 1
+      ? 0
+      : Math.floor(namesCount / batchSize) + (namesCount % batchSize > 1 ? 1 : 0);
+  const singleTransactionsPerCycle = transactionsPerCycle - bulkTransactionsPerCycle;
+  const operationsPerCycle = namesCount;
+  const txFeeStroopsPerCycle = transactionsPerCycle * baseTxFeeStroops;
+  const resourceFeeStroopsPerCycle = operationsPerCycle * resourceFeePerNameStroops;
+  const totalStroopsPerCycle = txFeeStroopsPerCycle + resourceFeeStroopsPerCycle;
+  const totalXlmPerCycle = totalStroopsPerCycle / STROOPS_PER_XLM;
+  const costPerNamePerCycleXlm = namesCount === 0 ? 0 : totalXlmPerCycle / namesCount;
+  const cycleIntervalLedgers = extendTo - threshold;
+  const cyclesPerYear = LEDGERS_PER_YEAR / cycleIntervalLedgers;
+  const annualTotalXlm = totalXlmPerCycle * cyclesPerYear;
+  const annualCostPerNameXlm = namesCount === 0 ? 0 : annualTotalXlm / namesCount;
+
+  return {
+    namesCount,
+    batchSize,
+    transactionsPerCycle,
+    bulkTransactionsPerCycle,
+    singleTransactionsPerCycle,
+    operationsPerCycle,
+    cycleIntervalLedgers,
+    cyclesPerYear,
+    txFeeStroopsPerCycle,
+    resourceFeeStroopsPerCycle,
+    totalStroopsPerCycle,
+    totalXlmPerCycle,
+    costPerNamePerCycleXlm,
+    annualTotalXlm,
+    annualCostPerNameXlm,
+  };
 }
 
 export function nameHash(name: string): string {
@@ -95,6 +243,18 @@ export function validateOptions(o: KeeperOptions): void {
       'config',
       `extend-to (${o.extendTo}) must be an integer greater than threshold (${o.threshold})`,
     );
+  }
+  if (
+    o.batchSize !== undefined &&
+    (!Number.isInteger(o.batchSize) || o.batchSize < 1 || o.batchSize > MAX_BULK_RENEW_BATCH_SIZE)
+  ) {
+    throw new KeeperError(
+      'config',
+      `batch-size must be an integer between 1 and ${MAX_BULK_RENEW_BATCH_SIZE}, got ${o.batchSize}`,
+    );
+  }
+  if (o.startLedger !== undefined && (!Number.isInteger(o.startLedger) || o.startLedger < 0)) {
+    throw new KeeperError('config', `start-ledger must be a non-negative integer, got ${o.startLedger}`);
   }
   if (o.startLedger === undefined && !(o.indexedNames && o.indexedNames.length > 0)) {
     throw new KeeperError(
@@ -223,33 +383,108 @@ export async function runKeeper(
   const risky = statuses.filter((s) => s.atRisk);
   log(`${risky.length}/${statuses.length} below threshold ${o.threshold}`);
 
+  const requestedBatchSize = o.batchSize ?? DEFAULT_BATCH_SIZE;
+  const canBulk = requestedBatchSize > 1 && typeof rpc.bulkRenew === 'function';
+  const effectiveBatchSize = canBulk ? requestedBatchSize : 1;
+
   const report: KeeperReport = {
     latestLedger,
     total: statuses.length,
     atRisk: risky.length,
+    batchSize: requestedBatchSize,
+    effectiveBatchSize,
+    transactionsAttempted: 0,
+    transactionsSubmitted: 0,
+    transactionsSucceeded: 0,
+    operationsAttempted: 0,
+    operationsSucceeded: 0,
     extended: [],
+    failed: [],
+    outcomes: [],
     dryRun: o.dryRun,
   };
 
   // The contract takes a relative TTL, so pass extendTo as is. Adding latestLedger here
   // would count the current ledger twice and extend far past the requested window.
   const liveUntilAfter = latestLedger + o.extendTo;
-  for (const s of risky) {
-    if (o.dryRun) {
+  if (o.dryRun) {
+    for (const s of risky) {
       log(
         `[dry-run] would extend "${s.name}" (remaining ${s.remaining}) by ${o.extendTo} ledgers, live until ~ledger ${liveUntilAfter}`,
       );
-      continue;
     }
-    try {
-      const txHash = await rpc.extendName(s.name, o.extendTo);
-      report.extended.push({ name: s.name, txHash });
-      log(`extended "${s.name}" by ${o.extendTo} ledgers, live until ~ledger ${liveUntilAfter} (tx ${txHash})`);
-    } catch (e) {
-      throw new KeeperError(
-        'submission',
-        `extend_name_ttl failed for "${s.name}" after ${report.extended.length} successful extension(s): ${(e as Error).message}`,
-      );
+    const plan = estimateKeeperCost({
+      namesCount: risky.length,
+      batchSize: effectiveBatchSize,
+      threshold: o.threshold,
+      extendTo: o.extendTo,
+    });
+    log(
+      `[dry-run] planned: ${plan.transactionsPerCycle} tx(s) (${plan.bulkTransactionsPerCycle} bulk_renew, ${plan.singleTransactionsPerCycle} extend_name_ttl) for ${risky.length} at-risk name(s)`,
+    );
+    return report;
+  }
+
+  for (let i = 0; i < risky.length; i += effectiveBatchSize) {
+    const chunk = risky.slice(i, i + effectiveBatchSize);
+    if (canBulk && chunk.length > 1) {
+      const chunkNames = chunk.map((s) => s.name);
+      report.transactionsAttempted += 1;
+      report.operationsAttempted += chunk.length;
+      try {
+        const txHash = await rpc.bulkRenew!(chunkNames, o.extendTo);
+        report.transactionsSubmitted += 1;
+        report.transactionsSucceeded += 1;
+        report.operationsSucceeded += chunk.length;
+        for (const s of chunk) {
+          report.extended.push({ name: s.name, txHash });
+          report.outcomes.push({ name: s.name, status: 'extended', mode: 'bulk', txHash });
+        }
+        log(
+          `bulk-extended ${chunk.length} name(s) (${chunkNames.join(', ')}) by ${o.extendTo} ledgers, live until ~ledger ${liveUntilAfter} (tx ${txHash})`,
+        );
+      } catch (e) {
+        const msg = (e as Error).message;
+        if (e instanceof RpcSubmissionError && e.submitted) {
+          report.transactionsSubmitted += 1;
+        }
+        // bulk_renew is atomic on-chain: a reverted batch extends zero names in the chunk.
+        for (const s of chunk) {
+          report.failed.push({ name: s.name, error: msg });
+          report.outcomes.push({ name: s.name, status: 'failed', mode: 'bulk', error: msg });
+        }
+        throw new KeeperError(
+          'submission',
+          `bulk_renew failed for ${chunk.length} name(s) (${chunkNames.join(', ')}) after ${report.extended.length} successful extension(s) in ${report.transactionsSucceeded} transaction(s): ${msg}`,
+          report,
+        );
+      }
+    } else {
+      for (const s of chunk) {
+        report.transactionsAttempted += 1;
+        report.operationsAttempted += 1;
+        try {
+          const txHash = await rpc.extendName(s.name, o.extendTo);
+          report.transactionsSubmitted += 1;
+          report.transactionsSucceeded += 1;
+          report.operationsSucceeded += 1;
+          report.extended.push({ name: s.name, txHash });
+          report.outcomes.push({ name: s.name, status: 'extended', mode: 'single', txHash });
+          log(`extended "${s.name}" by ${o.extendTo} ledgers, live until ~ledger ${liveUntilAfter} (tx ${txHash})`);
+        } catch (e) {
+          const msg = (e as Error).message;
+          if (e instanceof RpcSubmissionError && e.submitted) {
+            report.transactionsSubmitted += 1;
+          }
+          report.failed.push({ name: s.name, error: msg });
+          report.outcomes.push({ name: s.name, status: 'failed', mode: 'single', error: msg });
+          throw new KeeperError(
+            'submission',
+            `extend_name_ttl failed for "${s.name}" after ${report.extended.length} successful extension(s): ${msg}`,
+            report,
+          );
+        }
+      }
     }
   }
   return report;
