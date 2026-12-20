@@ -226,5 +226,30 @@ it names; `npm run deploy` and `npm run deploy-local` in `evm/subgraph` run it b
 | `npm run verify-source` | Rebuild each source-verified contract from its commit and compare artifact hashes.              |
 | `npm run attest`        | Backfill: mark a historical record source-verified once a commit reproduces it.                 |
 | `npm run verify`        | Re-read every deployment from its chain and compare IDs, heights and hashes. Runs weekly in CI. |
+| `npm run smoke:ckb`     | Read-only check that every CKB script cell is live and matches its record. Runs daily in CI.    |
 | `npm run subgraph`      | Write `evm/subgraph/subgraph.yaml` for `--network <slug>`; `--check` verifies it.               |
 | `npm test`              | Unit and end-to-end tests for the tool.                                                         |
+
+### CKB testnet smoke
+
+`npm run smoke:ckb` (workflow: `ckb-testnet-smoke.yml`) asks the testnet for each
+script cell in `ckb/ckb-testnet.json` and checks that it is still live and that its
+data hashes to the recorded `artifactHash` (and, for `hashType: "type"`, that its type
+script is the recorded `id`). It is read-only: it holds no key and may only send
+`get_block_hash` and `get_live_cell`. Every request has a timeout, and each failure
+names the record entry, for example `deployments/ckb/ckb-testnet.json#/contracts/1`.
+
+`npm run verify` also reads CKB, but from the committed transaction, so it cannot tell
+that a cell has since been spent, and it shares one run (and one failure) with every
+other chain. The smoke covers CKB only.
+
+| Exit | Meaning                                                                          |
+| ---- | -------------------------------------------------------------------------------- |
+| 0    | every cell is live and matches its record                                        |
+| 1    | the record disagrees with the chain: wrong network, missing, spent, stale, other |
+| 2    | no usable reply: network or server problem, not a problem with the record        |
+| 3    | the RPC answered with something unusable                                         |
+| 4    | bad arguments or an unreadable record                                            |
+
+A cell reported `missing` or `spent` means the record points at code that cannot be
+used as a cell dep. Fix the record (or redeploy) rather than the smoke.
