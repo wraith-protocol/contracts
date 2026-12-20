@@ -5,9 +5,14 @@ configuration for Wraith Protocol smart contracts on Stellar. A governance
 mechanism is not an upgrade path unless the contract exposes and authorizes an
 upgrade entry point.
 
-## Mainnet Initial Configuration Recommendation
-If we have to ship mainnet next week, the governance configuration will be:
-- **Admin**: 3-of-5 Multisig managed by a Security Council.
+## Mainnet Target vs. Testnet Rehearsal Status
+
+> [!IMPORTANT]
+> The configuration below defines the **target mainnet** 3-of-5 Security Council policy. Mainnet guardian `G...` addresses remain unpopulated in [`MULTISIG.md`](./MULTISIG.md) until the production hardware key ceremony. For pre-mainnet validation (#315), the 3-of-5 handoff, lost-signer recovery, and rollback lifecycle was rehearsed on **public Stellar Testnet** using ephemeral non-production keys only — see [`MULTISIG_ROTATION_DRILL.md`](./MULTISIG_ROTATION_DRILL.md).
+
+### Mainnet Initial Configuration Recommendation
+If we ship mainnet under this governance policy, the production configuration will be:
+- **Admin**: 3-of-5 Multisig managed by a Security Council (hardware-backed signers).
 - **Named Guardians**: @truthixify, @thebabalola, @bbkenny, @richiey1, and @drips-wave.
 - **Time-lock Duration**: 7 days for any contract upgrades (for upgradable contracts).
 
@@ -154,10 +159,23 @@ cd stellar
 cargo test --package governance
 ```
 
+## Public Testnet Authority Rotation & Recovery Drill (#315)
+
+To bridge local Soroban unit tests and mainnet readiness without touching production keys, Issue `#315` executed a full 11-transaction rehearsal on public Stellar Testnet (`Test SDF Network ; September 2015`):
+
+1. **Bootstrap (`3-of-5`, `masterWeight=0`)** on ephemeral test account `GAOEUTJWJSSSZJF2KNZBEJHVPBMGIZ6WOLS44ANQ53EUHFJMR5NG5MGO` (tx [`64e0f4f6...5ee8`](https://stellar.expert/explorer/testnet/tx/64e0f4f607b052597381b74340e54a256d68609de97bc74b2fd6b135b49d5ee8), ledger `6317167`).
+2. **Atomic Authority Handoff** from the initial 3-of-5 quorum to a rotated 3-of-5 signer set (tx [`9fbf20b2...c502`](https://stellar.expert/explorer/testnet/tx/9fbf20b27548f7a1a95e6975292c2bca45bc3c7f4891d22b80ad9bb10c21c502), ledger `6317168`).
+3. **Negative Authority Proofs** confirming neither the old 3-of-5 quorum nor the disabled master key can act after handoff (`tx_bad_auth`), followed by a safe quorum operation from the new 3-of-5 set (tx [`387bbb91...4391`](https://stellar.expert/explorer/testnet/tx/387bbb91a313746e824797897be57483f7d044978ca997e97d4468a90f304391), ledger `6317169`).
+4. **Lost/Replaced Signer Recovery** revoking a lost signer and enrolling a replacement signer (tx [`99ce5ce9...4401`](https://stellar.expert/explorer/testnet/tx/99ce5ce9b3351c3ce655d013f161e2eb4448ba42998d50569b3479c557774401), ledger `6317170`), proving the revoked signer fails quorum (`tx_bad_auth`) while the replacement quorum succeeds (tx [`d3e4acb9...9c88`](https://stellar.expert/explorer/testnet/tx/d3e4acb9129027d54b099ecd878f1e2b4d3f8de85442652fd418e0731d099c88), ledger `6317171`).
+5. **Rollback & Post-Rollback Verification** restoring the initial 3-of-5 signer set (tx [`e445d140...dfe2`](https://stellar.expert/explorer/testnet/tx/e445d140dd179148e25baa2efe035c52702ecb059caf232bc3a81350537bdfe2), ledger `6317172`), confirming rolled-out signers are rejected (`tx_bad_auth`) and restored signers succeed (tx [`ffe3df83...6f7f`](https://stellar.expert/explorer/testnet/tx/ffe3df8364c20734d8986a266d3e16b30c42d895da6f81e945a8635c97066f7f), ledger `6317173`).
+
+See [`MULTISIG_ROTATION_DRILL.md`](./MULTISIG_ROTATION_DRILL.md) for full TX IDs, XDR SHA-256 artifact hashes, and the redacted operator runbook, and [`scripts/rehearse-multisig-rotation.ts`](./scripts/rehearse-multisig-rotation.ts) to reproduce the drill.
+
 ## Implementation Checklist
 The following should be filed as follow-up issues with the `Stellar Wave` label:
-- [ ] Create issue: "Implement 3-of-5 multisig on Stellar for mainnet admin"
+- [ ] Populate mainnet Security Council `G...` hardware keys & verify third-party hardware setup (public testnet 3-of-5 rotation & recovery drill completed in `#315`)
 - [ ] Create issue: "Implement 7-day Timelock for upgrades in `stealth-sender` and `wraith-names`"
 - [ ] Create issue: "Implement Pause mechanism in `stealth-sender`"
 - [ ] Create issue: "Ensure `stealth-announcer` and `stealth-registry` have no upgrade paths (Frozen)"
 - [x] Create issue #57: "Upgrade authority enforcement test suite" ✅ COMPLETED
+- [x] Issue #315: "Rehearse multisig authority rotation, lost-signer recovery, and rollback on public testnet" ✅ COMPLETED ([MULTISIG_ROTATION_DRILL.md](./MULTISIG_ROTATION_DRILL.md))
