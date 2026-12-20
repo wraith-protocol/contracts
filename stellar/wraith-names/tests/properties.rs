@@ -4,7 +4,9 @@ use soroban_sdk::testutils::storage::{Instance as _, Persistent as _};
 use soroban_sdk::testutils::{Address as _, EnvTestConfig, Events, Ledger as _};
 use soroban_sdk::{Address, Bytes, BytesN, Env, String, Vec as SorobanVec};
 use std::panic::{self, AssertUnwindSafe};
-use wraith_names::{DataKey, NameEntry, NamesError, WraithNamesContract, WraithNamesContractClient};
+use wraith_names::{
+    DataKey, NameEntry, NamesError, WraithNamesContract, WraithNamesContractClient,
+};
 
 fn cases() -> u32 {
     std::env::var("WRAITH_PROPTEST_CASES")
@@ -436,22 +438,34 @@ fn subdomain_op_strategy() -> impl Strategy<Value = SubdomainOp> {
     prop_oneof![
         (0..NUM_ACTORS, 0..PARENTS.len())
             .prop_map(|(actor, parent)| SubdomainOp::RegisterParent { actor, parent }),
-        (0..NUM_ACTORS, 0..PARENTS.len(), 0..CHILD_LABELS.len(), any::<bool>()).prop_map(
-            |(actor, parent, child, via_helper)| SubdomainOp::RegisterChild {
-                actor,
-                parent,
-                child,
-                via_helper,
-            }
-        ),
-        (0..NUM_ACTORS, 0..PARENTS.len(), any::<bool>(), any::<bool>()).prop_map(
-            |(actor, parent, include_parent, second_child)| SubdomainOp::BulkRegisterChildren {
-                actor,
-                parent,
-                include_parent,
-                second_child,
-            }
-        ),
+        (
+            0..NUM_ACTORS,
+            0..PARENTS.len(),
+            0..CHILD_LABELS.len(),
+            any::<bool>()
+        )
+            .prop_map(
+                |(actor, parent, child, via_helper)| SubdomainOp::RegisterChild {
+                    actor,
+                    parent,
+                    child,
+                    via_helper,
+                }
+            ),
+        (
+            0..NUM_ACTORS,
+            0..PARENTS.len(),
+            any::<bool>(),
+            any::<bool>()
+        )
+            .prop_map(|(actor, parent, include_parent, second_child)| {
+                SubdomainOp::BulkRegisterChildren {
+                    actor,
+                    parent,
+                    include_parent,
+                    second_child,
+                }
+            }),
         (0..NUM_ACTORS, 0..PARENTS.len(), 0..CHILD_LABELS.len()).prop_map(
             |(actor, parent, child)| SubdomainOp::UpdateChild {
                 actor,
@@ -471,14 +485,20 @@ fn subdomain_op_strategy() -> impl Strategy<Value = SubdomainOp> {
         (0..PARENTS.len(), 0..NUM_ACTORS).prop_map(|(parent, new_owner)| {
             SubdomainOp::TransferParentInPlace { parent, new_owner }
         }),
-        (0..PARENTS.len(), 0..CHILD_LABELS.len(), 0u32..=25_000, any::<bool>()).prop_map(
-            |(parent, child, extend_to, via_bulk)| SubdomainOp::ExtendChildTtl {
-                parent,
-                child,
-                extend_to,
-                via_bulk,
-            }
-        ),
+        (
+            0..PARENTS.len(),
+            0..CHILD_LABELS.len(),
+            0u32..=25_000,
+            any::<bool>()
+        )
+            .prop_map(
+                |(parent, child, extend_to, via_bulk)| SubdomainOp::ExtendChildTtl {
+                    parent,
+                    child,
+                    extend_to,
+                    via_bulk,
+                }
+            ),
         (0..PARENTS.len(), 0u32..=25_000)
             .prop_map(|(parent, extend_to)| SubdomainOp::ExtendParentTtl { parent, extend_to }),
         (0..PARENTS.len(), 0..CHILD_LABELS.len())
@@ -606,7 +626,10 @@ fn check_stateful_invariants(
                     client.try_update(actor, &target, &probe_meta),
                     Err(Ok(expected_mut_err))
                 );
-                prop_assert_eq!(client.try_release(actor, &target), Err(Ok(expected_mut_err)));
+                prop_assert_eq!(
+                    client.try_release(actor, &target),
+                    Err(Ok(expected_mut_err))
+                );
             }
         }
     }
@@ -1112,12 +1135,12 @@ fn run_subdomain_expiry_sequence(
                     2 => assert_traps_or_fails(|| {
                         client.try_register_subdomain(owner, &parent_str, &new_label, &probe_meta)
                     })?,
-                    3 => assert_traps_or_fails(|| {
-                        client.try_register(owner, &new_sub, &probe_meta)
-                    })?,
-                    4 => assert_traps_or_fails(|| {
-                        client.try_update(owner, &child_str, &probe_meta)
-                    })?,
+                    3 => {
+                        assert_traps_or_fails(|| client.try_register(owner, &new_sub, &probe_meta))?
+                    }
+                    4 => {
+                        assert_traps_or_fails(|| client.try_update(owner, &child_str, &probe_meta))?
+                    }
                     _ => assert_traps_or_fails(|| client.try_release(owner, &child_str))?,
                 }
             }
@@ -1153,13 +1176,11 @@ fn run_subdomain_expiry_sequence(
                     1 => assert_traps_or_fails(|| {
                         client.try_register_subdomain(owner, &parent_str, &new_label, &probe_meta)
                     })?,
-                    2 => assert_traps_or_fails(|| {
-                        client.try_update(owner, &child_str, &probe_meta)
-                    })?,
+                    2 => {
+                        assert_traps_or_fails(|| client.try_update(owner, &child_str, &probe_meta))?
+                    }
                     3 => assert_traps_or_fails(|| client.try_release(owner, &child_str))?,
-                    _ => assert_traps_or_fails(|| {
-                        client.try_extend_name_ttl(&child_str, &10_000)
-                    })?,
+                    _ => assert_traps_or_fails(|| client.try_extend_name_ttl(&child_str, &10_000))?,
                 }
             }
         }
@@ -1184,16 +1205,17 @@ fn run_subdomain_expiry_sequence(
 
                 // Parent itself remains live & resolvable.
                 let expected_parent_meta = bytes(&env, &model.parents[0].as_ref().unwrap().meta);
-                prop_assert_eq!(client.try_resolve(&parent_str), Ok(Ok(expected_parent_meta)));
+                prop_assert_eq!(
+                    client.try_resolve(&parent_str),
+                    Ok(Ok(expected_parent_meta))
+                );
 
                 match probe_kind {
                     0 => assert_traps_or_fails(|| client.try_resolve(&child_str))?,
-                    1 => assert_traps_or_fails(|| {
-                        client.try_update(owner, &child_str, &probe_meta)
-                    })?,
-                    _ => assert_traps_or_fails(|| {
-                        client.try_extend_name_ttl(&child_str, &10_000)
-                    })?,
+                    1 => {
+                        assert_traps_or_fails(|| client.try_update(owner, &child_str, &probe_meta))?
+                    }
+                    _ => assert_traps_or_fails(|| client.try_extend_name_ttl(&child_str, &10_000))?,
                 }
             }
         }
@@ -1248,7 +1270,10 @@ fn run_subdomain_expiry_sequence(
 
             // Explicit child renewal past original expiry also extends parent + era together.
             let renew_delta = TTL_EXTEND_TO + extra_extension;
-            prop_assert_eq!(client.try_extend_name_ttl(&child_str, &renew_delta), Ok(Ok(())));
+            prop_assert_eq!(
+                client.try_extend_name_ttl(&child_str, &renew_delta),
+                Ok(Ok(()))
+            );
             advance_ledger(&env, &contract_id, TTL_EXTEND_TO + 1);
             prop_assert_eq!(client.try_resolve(&child_str), Ok(Ok(expected_child_meta)));
         }
@@ -1283,7 +1308,9 @@ fn subdomain_bounded_deterministic_sample() {
     let lifecycle_strategy = prop::collection::vec(subdomain_op_strategy(), 1..=16);
     let mut runner = TestRunner::deterministic();
     runner
-        .run(&lifecycle_strategy, |ops| run_subdomain_lifecycle_sequence(ops))
+        .run(&lifecycle_strategy, |ops| {
+            run_subdomain_lifecycle_sequence(ops)
+        })
         .expect("deterministic subdomain lifecycle property sample failed");
 
     let expiry_strategy = (
