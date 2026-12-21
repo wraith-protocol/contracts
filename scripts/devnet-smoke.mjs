@@ -74,7 +74,7 @@ export async function main(manifestPath, rpcUrl = RPC_URL) {
   const manifest = readManifest(manifestPath);
   const rpc = async (method, params) => {
     const res = await fetch(rpcUrl, {
-      method,
+      method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
     });
