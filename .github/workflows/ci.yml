@@ -235,7 +235,10 @@ jobs:
               print('\n'.join(missing))
               sys.exit(1)
           PY
-      - run: cargo test --workspace
+      - name: Run Stellar workspace and bounded property tests
+        env:
+          WRAITH_STATEFUL_PROPTEST_CASES: '256'
+        run: cargo test --workspace
       - name: Run stellar resource benches
         run: |
           cargo bench -p wraith-stellar-bench-crossover --bench crossover
@@ -330,7 +333,7 @@ jobs:
           targets: wasm32-unknown-unknown
           components: rustfmt
       - run: cargo fmt --all --check
-      - run: WRAITH_PROPTEST_CASES=16384 cargo test --workspace --test properties
+      - run: WRAITH_PROPTEST_CASES=16384 WRAITH_STATEFUL_PROPTEST_CASES=2048 cargo test --workspace --test properties
 
   stellar-deploy-dryrun:
     if: github.event_name == 'schedule' && github.event.schedule == '23 4 * * *'
