@@ -1,0 +1,56 @@
+name: CKB Testnet Smoke
+
+# Read-only check that every CKB script cell recorded in
+# deployments/ckb/ckb-testnet.json is still on the testnet: live (not spent) and
+# still hashing to the recorded artifact hash. Run it by hand with
+#   cd scripts/deployment-manifest && npm run smoke:ckb
+#
+# It holds no key and the code cannot sign or spend: it may only send
+# get_block_hash and get_live_cell (see src/ckb-smoke.ts). Every request has a
+# timeout, and a failure names the record entry that disagrees with the chain.
+#
+# This is separate from the weekly `verify` job in deployment-manifest.yml on
+# purpose. That job re-reads each chain's committed transactions in one run, has
+# no request timeout, never checks that a cell is still live, and stops at the
+# first chain whose RPC is down. This one covers only CKB, so its result does
+# not depend on any other chain.
+#
+# The fixture tests for it (missing, spent, stale, malformed and unreachable
+# responses) run on every pull request in deployment-manifest.yml, as part of
+# `npm test`. Only the real network call is scheduled here, because a pull
+# request should not depend on a public testnet being up.
+#
+# Exit status of the smoke, shown in the job log and the job summary:
+#   1  the record disagrees with the chain          (a real finding)
+#   2  no usable reply: network or server problem   (not a record problem)
+#   3  the RPC answered with something unusable
+# None of them is ignored: every one fails the job.
+
+on:
+  schedule:
+    - cron: '11 7 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Reviewed toolchain pins. Bump them only through the process in SUPPLY_CHAIN.md.
+env:
+  NODE_VERSION: '22.23.2'
+
+jobs:
+  smoke:
+    name: CKB testnet script cells
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: scripts/deployment-manifest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: npm ci
+      - name: Smoke the deployed CKB script cells
+        run: npm run smoke:ckb
