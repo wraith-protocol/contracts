@@ -1,0 +1,48 @@
+name: Metrics Indexer Crash Replay Soak
+
+on:
+  schedule:
+    - cron: '37 2 * * *'
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: Deterministic replay seed
+        required: false
+        default: '3072026'
+      pages:
+        description: Generated pages (minimum 2,000)
+        required: false
+        default: '2000'
+
+permissions:
+  contents: read
+
+jobs:
+  replay-soak:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: stellar/scripts/metrics-indexer/package-lock.json
+      - name: Install locked dependencies
+        working-directory: stellar/scripts/metrics-indexer
+        run: npm ci
+      - name: Run deterministic crash/replay soak
+        working-directory: stellar/scripts/metrics-indexer
+        env:
+          SOAK_SEED: ${{ github.event.inputs.seed || '3072026' }}
+          SOAK_PAGES: ${{ github.event.inputs.pages || '2000' }}
+          SOAK_REPORT_PATH: soak-report.json
+        run: node --test crash-replay-soak.test.js
+      - name: Upload seed and replay report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: metrics-indexer-soak-report
+          path: stellar/scripts/metrics-indexer/soak-report.json
+          if-no-files-found: warn
+          retention-days: 30
