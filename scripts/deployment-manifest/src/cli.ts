@@ -1,6 +1,16 @@
+import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { sha256Hex } from './hash.js';
+import {
+  STELLAR_CONTRACTS,
+  deployStellar,
+  recordNetworkOf,
+  type StellarDeployDeps,
+} from './stellar-deploy.js';
+import { decodeInstanceEntry } from './stellar-xdr.js';
 import { CONSUMERS } from './consumers.js';
 import {
   buildManifest,
@@ -71,6 +81,15 @@ const USAGE = `Usage: tsx src/cli.ts <command>
             Rebuild every source-verified contract from its recorded commit and fail
             unless the build reproduces the recorded artifact hash. Needs the chain's
             toolchain (and network access for EVM contracts with immutables).
+  deploy-stellar --network <testnet|futurenet|mainnet> --identity <name> --rpc <https-url>
+                 --wasm name=path (each of ${STELLAR_CONTRACTS.join(', ')})
+                 [--public-rpc <https-url>] [--version name=<semver>]
+                 [--dry-run] [--resume | --abandon] [--force]
+            Deploy, record and initialize the Stellar contracts, journaling each step
+            in stellar/.deploy/stellar-<network>.journal.json. An unfinished run must
+            be resumed (network, commit, deployer, wasm and every journaled contract are
+            verified first) or abandoned. The record is written only once every contract
+            verifies on chain. --dry-run prints the reuse and deploy plan and changes nothing.
   attest <evm|stellar|solana|ckb> --network <slug> --contract <name>
          (--commit <full-sha> | --search [--max <n>])
             Backfill: if building the commit reproduces the recorded artifact hash,
@@ -543,6 +562,144 @@ async function attest(chain: Chain, argv: string[]): Promise<void> {
   build();
 }
 
+async function deployStellarCommand(argv: string[]): Promise<void> {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      network: { type: 'string' },
+      identity: { type: 'string' },
+      rpc: { type: 'string' },
+      'public-rpc': { type: 'string' },
+      wasm: { type: 'string', multiple: true },
+      version: { type: 'string', multiple: true },
+      'dry-run': { type: 'boolean', default: false },
+      resume: { type: 'boolean', default: false },
+      abandon: { type: 'boolean', default: false },
+      force: { type: 'boolean', default: false },
+    },
+  });
+  const { network, identity, rpc } = values;
+  if (!network || !/^[a-z0-9-]+$/.test(network)) throw new Error('--network <name> is required');
+  if (values.resume && values.abandon)
+    throw new Error('pass at most one of --resume and --abandon');
+  if (!values.abandon && (!identity || !rpc)) throw new Error('--identity and --rpc are required');
+  const wasm = new Map([...pairs(values.wasm, '--wasm')].map(([k, v]) => [k, userPath(v)]));
+
+  const cli = process.env.STELLAR_CLI ?? 'stellar';
+  const stellar = (...args: string[]) =>
+    execFileSync(cli, args, {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'inherit'],
+    }).trim();
+  const lastLine = (out: string) => out.split('\n').pop()!.trim();
+
+  const deps: StellarDeployDeps = {
+    networkPassphrase: () => stellarNetworkId(rpc!),
+    async instance(contractId) {
+      const entry = await stellarInstance(rpc!, contractId);
+      return entry ? decodeInstanceEntry(entry.xdr) : null;
+    },
+    deployerAddress: async () => lastLine(stellar('keys', 'address', identity!)),
+    expectedContractId: async (salt) =>
+      lastLine(
+        stellar(
+          'contract',
+          'id',
+          'wasm',
+          '--salt',
+          salt,
+          '--source-account',
+          identity!,
+          '--network',
+          network,
+        ),
+      ),
+    deploy: async (wasmPath, salt) =>
+      lastLine(
+        stellar(
+          'contract',
+          'deploy',
+          '--wasm',
+          wasmPath,
+          '--salt',
+          salt,
+          '--source-account',
+          identity!,
+          '--network',
+          network,
+        ),
+      ),
+    async init(senderId, announcerId, admin) {
+      stellar(
+        'contract',
+        'invoke',
+        '--id',
+        senderId,
+        '--source-account',
+        identity!,
+        '--network',
+        network,
+        '--',
+        'init',
+        '--announcer',
+        announcerId,
+        '--fee-basis-points',
+        '0',
+        '--admin',
+        admin,
+      );
+    },
+    async sourceCommit() {
+      const dirty = dirtyFiles();
+      if (dirty.length) {
+        throw new Error(`working tree has uncommitted changes:\n${dirty.join('\n')}`);
+      }
+      return resolveSourceCommit('HEAD');
+    },
+    wasmHash: (p) => sha256Hex(fs.readFileSync(p)),
+    randomSalt: () => randomBytes(32).toString('hex'),
+    async writeRecord(journal) {
+      const args = [
+        '--network',
+        journal.recordNetwork,
+        '--rpc',
+        rpc!,
+        ...(values['public-rpc'] ? ['--public-rpc', values['public-rpc']] : []),
+        '--recorded-by',
+        'deploy-script',
+        '--source-commit',
+        journal.sourceCommit,
+        '--deployer',
+        journal.deployer,
+        ...journal.contracts.flatMap((c) => [
+          '--contract',
+          `${c.name}=${c.contractId}`,
+          '--wasm',
+          `${c.name}=${c.wasmPath}`,
+        ]),
+        ...(values.version ?? []).flatMap((v) => ['--version', v]),
+      ];
+      await record('stellar', args);
+    },
+    recordExists: (recordNetwork) => fs.existsSync(recordPath('stellar', recordNetwork)),
+    now: () => new Date().toISOString(),
+    log: (line) => console.log(line),
+  };
+
+  await deployStellar(
+    {
+      network,
+      journalPath: repoPath('stellar', '.deploy', `${recordNetworkOf(network)}.journal.json`),
+      wasm,
+      resume: values.resume,
+      abandon: values.abandon,
+      dryRun: values['dry-run'],
+      force: values.force,
+    },
+    deps,
+  );
+}
+
 async function main(): Promise<void> {
   const [command, ...rest] = process.argv.slice(2);
   if (command === 'build') return build();
@@ -553,6 +710,7 @@ async function main(): Promise<void> {
     return attest(rest[0] as Chain, rest.slice(1));
   }
   if (command === 'subgraph') return subgraph(rest);
+  if (command === 'deploy-stellar') return deployStellarCommand(rest);
   if (command === 'record' && ['evm', 'stellar', 'solana', 'ckb'].includes(rest[0])) {
     return record(rest[0] as Chain, rest.slice(1));
   }

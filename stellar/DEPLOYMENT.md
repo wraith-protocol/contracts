@@ -12,7 +12,7 @@ contracts. It was written after completing a full futurenet dry-run on
 # One-command end-to-end dry-run (futurenet)
 STELLAR_ADMIN_SECRET=<secret> ./scripts/deploy-dryrun.sh
 
-# Legacy dry-run (prints commands without executing)
+# Plan only: which contracts would be reused and which deployed
 cd stellar
 ./deploy.sh futurenet <identity> --dry-run
 
@@ -20,6 +20,10 @@ cd stellar
 ./deploy.sh futurenet <identity>
 ./deploy.sh testnet  <identity>
 ./deploy.sh mainnet  <identity> --force
+
+# After an interrupted run
+./deploy.sh testnet <identity> --resume   # verify, then continue
+./deploy.sh testnet <identity> --abandon  # discard the journal (chain untouched)
 ```
 
 ---
@@ -142,31 +146,64 @@ on a CI runner or any internet-connected developer machine.
 
 ## Running a Dry-Run
 
-A dry-run prints every command that *would* be executed without submitting any
-transactions. Use it to audit the deployment sequence before spending real XLM.
+A dry-run builds the contracts and prints the plan without submitting any
+transaction or writing the journal. Use it to audit the deployment before
+spending real XLM, and before resuming an interrupted run.
 
 ```bash
 cd stellar
 ./deploy.sh futurenet wraith-deployer --dry-run
 ```
 
-Expected output (abridged):
+For a new run:
 
 ```
-🚀 Deploying Wraith Protocol to futurenet using wraith-deployer...
-[DRY-RUN] Will execute: cargo build --target wasm32-unknown-unknown --release
-[DRY-RUN] Will execute: stellar contract optimize on all contracts
-[DRY-RUN] Will deploy: stealth-announcer
-[DRY-RUN] Will deploy: stealth-registry
-[DRY-RUN] Will deploy: stealth-sender
-[DRY-RUN] Will deploy: wraith-names
-[DRY-RUN] Will record deployment ledgers and wasm hashes to ../deployments/stellar/stellar-futurenet.json
-[DRY-RUN] Will invoke: stealth-sender init
-[DRY-RUN] Will rebuild deployments/manifest.json
-[DRY-RUN] Will verify deployment status
+new run on futurenet from <commit> as G…:
+  deploy  stealth-announcer (new contract, salt 3f9c0a1b2e4d…)
+  deploy  stealth-registry (new contract, salt …)
+  deploy  stealth-sender (new contract, salt …)
+  deploy  wraith-names (new contract, salt …)
+  record  deployments/stellar/stellar-futurenet.json once every contract is verified
+  init    stealth-sender with this run's stealth-announcer
 ```
 
-The script exits 0. No network calls are made.
+For an interrupted run (`--resume --dry-run`), each contract is `reuse` (journaled
+and verified on chain), `adopt` (deployed by this run but stopped before the
+journal was written; found at the address its salt fixes and verified), or
+`deploy`, and the record and `init` steps say whether they are already done.
+
+The dry-run reads the network, the deployer identity and, when resuming, each
+contract's instance from the RPC. It changes nothing.
+
+## Run Journal and Resuming
+
+`deploy.sh` hands deploying, recording and `init` to
+`scripts/deployment-manifest` (`npm run deploy-stellar`), which keeps a journal at
+`stellar/.deploy/stellar-<network>.journal.json` (git-ignored). The journal is
+written before the first transaction and after every step. It holds the network
+passphrase, the source commit, the deployer, each contract's wasm hash, a random
+per-run deploy salt, and each contract ID once it is verified.
+
+The salt fixes each contract's ID before it is deployed, so a contract created
+just before a crash is found again rather than deployed twice, and a contract
+from an earlier run can never be mistaken for one of this run.
+
+If a journal exists, `deploy.sh` refuses to start until you choose:
+
+- `--resume` first checks that the RPC's network passphrase, `HEAD` (with a clean
+  tree), the identity's address and every wasm hash match the journal. It then
+  checks each journaled contract on chain: it must exist, run the journaled wasm
+  and sit at the ID this deployer creates with the run's salt. If anything
+  differs, it stops without submitting, recording or editing the journal.
+- `--abandon` moves the journal aside as `*.abandoned-<time>.json`. Contracts
+  already deployed stay on chain and are not recorded.
+
+`deployments/stellar/stellar-<network>.json` is written only after every contract
+verifies on chain, and before `init`, so the recorded ledger is the deployment
+ledger. `stealth-sender` counts as initialized only when its instance storage
+holds this run's announcer and the deployer as admin. If another account
+initialized it first, or it was initialized before the run recorded it, the run
+stops. A finished run's journal is kept as `*.complete-<time>.json`.
 
 ---
 
@@ -209,13 +246,19 @@ cd stellar
 The script will:
 1. Build all contracts (`cargo build --target wasm32-unknown-unknown --release`)
 2. Optimize each WASM with `stellar contract optimize`
-3. Upload + deploy each contract in dependency order (announcer → registry → sender → names)
-4. Record every contract's ID, deployment ledger, wasm hash, crate version and
-   source commit in `deployments/stellar/stellar-futurenet.json`, then rebuild
+3. Start a run journal, then deploy each contract with its salt in dependency
+   order (announcer → registry → sender → names), journaling each ID once it
+   verifies on chain
+4. Once all four verify, record every contract's ID, deployment ledger, wasm
+   hash, crate version and source commit in
+   `deployments/stellar/stellar-futurenet.json`, then rebuild
    `deployments/manifest.json` (before `init`, so the recorded ledger is the
    deployment ledger)
-5. Initialize `stealth-sender` with the announcer's contract ID
-6. Verify each contract responds to a read call
+5. Initialize `stealth-sender` with the announcer's contract ID and confirm its
+   stored announcer and admin
+
+If any step fails, fix the cause and re-run with `--resume` (see
+[Run Journal and Resuming](#run-journal-and-resuming)).
 
 Set `RPC_URL` to use a private RPC endpoint; it is used for recording but never
 written to the repository. Run `npm ci` in `scripts/deployment-manifest` once
