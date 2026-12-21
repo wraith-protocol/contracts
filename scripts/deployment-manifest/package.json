@@ -16,7 +16,8 @@
     "attest": "tsx src/cli.ts attest",
     "subgraph": "tsx src/cli.ts subgraph",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:ckb-reproducible": "WRAITH_CKB_REAL_BUILD=1 vitest run test/ckb-reproducible.test.ts"
   },
   "dependencies": {
     "@noble/hashes": "^2.4.0",

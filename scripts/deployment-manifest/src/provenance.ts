@@ -343,8 +343,8 @@ export interface CkbRecipe {
   target: string;
   /** Cross-compiler executable set via `CC_<target>`. */
   riscvCc: string;
-  /** Optional exact C compiler version checked via `<riscvCc> -dumpversion`. */
-  riscvCcVersion?: string;
+  /** Exact C compiler version checked via `<riscvCc> -dumpfullversion`. */
+  riscvCcVersion: string;
   /** Path the checkout and CARGO_HOME are remapped under, so the ELF does not embed build paths. */
   remapPathPrefix: string;
   /** Workspace packages built into RISC-V script binaries. */
@@ -367,8 +367,8 @@ export function readCkbRecipe(dir: string): CkbRecipe {
   if (!/^[A-Za-z0-9_.-]+$/.test(recipe.riscvCc ?? '')) {
     problems.push('riscvCc must be a compiler executable name');
   }
-  if (recipe.riscvCcVersion !== undefined && !/^\d+(?:\.\d+)*$/.test(recipe.riscvCcVersion)) {
-    problems.push('riscvCcVersion must be a numeric version');
+  if (!/^\d+\.\d+\.\d+$/.test(recipe.riscvCcVersion ?? '')) {
+    problems.push('riscvCcVersion must be x.y.z');
   }
   if (!/^\/[A-Za-z0-9_/.-]*$/.test(recipe.remapPathPrefix ?? '')) {
     problems.push('remapPathPrefix must be an absolute POSIX path');
@@ -418,26 +418,31 @@ export function makeCkbBuilder(deps: CkbBuilderDeps = {}): Builder {
           `toolchain mismatch: ${CKB_RECIPE} pins rustc ${recipe.rustToolchain}, installed rustc is ${installed ?? 'unknown'}`,
         );
       }
-      if (recipe.riscvCcVersion !== undefined) {
-        const ccVersion = exec(recipe.riscvCc, ['-dumpversion'], {
-          cwd: ckb,
-          env: process.env,
-        }).trim();
-        if (ccVersion !== recipe.riscvCcVersion) {
-          throw new Error(
-            `toolchain mismatch: ${CKB_RECIPE} pins ${recipe.riscvCc} ${recipe.riscvCcVersion}, installed is ${ccVersion || 'unknown'}`,
-          );
-        }
+      const ccVersion = exec(recipe.riscvCc, ['-dumpfullversion'], {
+        cwd: ckb,
+        env: process.env,
+      }).trim();
+      if (ccVersion !== recipe.riscvCcVersion) {
+        throw new Error(
+          `toolchain mismatch: ${CKB_RECIPE} pins ${recipe.riscvCc} ${recipe.riscvCcVersion}, installed is ${ccVersion || 'unknown'}`,
+        );
       }
 
       // RUSTFLAGS is space-separated, so a path with whitespace cannot be remapped.
       for (const p of [ckb, cargoHome]) {
         if (/\s/.test(p)) throw new Error(`cannot remap a build path with whitespace: ${p}`);
       }
-      const ccEnvKey = `CC_${recipe.target.replace(/-/g, '_')}`;
+      const targetKey = recipe.target.replace(/-/g, '_');
+      const ccEnvKey = `CC_${targetKey}`;
+      const cflagsEnvKey = `CFLAGS_${targetKey}`;
       const env: NodeJS.ProcessEnv = {
         ...process.env,
         [ccEnvKey]: recipe.riscvCc,
+        [cflagsEnvKey]: [
+          `-ffile-prefix-map=${ckb}=${recipe.remapPathPrefix}`,
+          `-ffile-prefix-map=${cargoHome}=/cargo`,
+        ].join(' '),
+        CARGO_INCREMENTAL: '0',
         RUSTFLAGS: [
           '-C link-arg=-s',
           `--remap-path-prefix=${ckb}=${recipe.remapPathPrefix}`,

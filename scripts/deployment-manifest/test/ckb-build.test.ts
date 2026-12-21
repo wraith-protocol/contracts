@@ -29,6 +29,7 @@ const RECIPE: CkbRecipe = {
   rustToolchain: '1.98.1',
   target: 'riscv64imac-unknown-none-elf',
   riscvCc: 'riscv64-unknown-elf-gcc',
+  riscvCcVersion: '13.2.0',
   remapPathPrefix: '/build',
   packages: ['wraith-stealth-lock', 'wraith-names-type'],
 };
@@ -51,14 +52,14 @@ interface Call {
  * `installedRust` / `installedCc` as versions and "compiles" each `-p <pkg>`
  * from ckb/contracts/<pkg>/src/main.rs into target/<target>/release/<pkg>.
  */
-function fakeToolchain(installedRust = RECIPE.rustToolchain, installedCc = '13.2.0') {
+function fakeToolchain(installedRust = RECIPE.rustToolchain, installedCc = RECIPE.riscvCcVersion) {
   const calls: Call[] = [];
   const exec: CkbBuilderDeps['exec'] = (cmd, args, { cwd, env }) => {
     calls.push({ cmd, args, cwd, env });
     if (cmd === 'rustc' && args.includes('--version')) {
       return `rustc ${installedRust} (000000000 2026-01-01)\n`;
     }
-    if (cmd === RECIPE.riscvCc && args.includes('-dumpversion')) {
+    if (cmd === RECIPE.riscvCc && args.includes('-dumpfullversion')) {
       return `${installedCc}\n`;
     }
     expect(cmd).toBe('cargo');
@@ -78,7 +79,7 @@ function fakeToolchain(installedRust = RECIPE.rustToolchain, installedCc = '13.2
 }
 
 let repo: string;
-let commits: Record<'one' | 'two' | 'toolchain' | 'ccPinned', string>;
+let commits: Record<'one' | 'two' | 'toolchain' | 'badCc', string>;
 
 beforeEach(() => {
   repo = fs.mkdtempSync(path.join(os.tmpdir(), 'wraith-ckb-'));
@@ -102,7 +103,7 @@ beforeEach(() => {
     one: commit('one'),
     two: commit('two'),
     toolchain: commit('two', { ...RECIPE, rustToolchain: '1.99.0' }),
-    ccPinned: commit('one', { ...RECIPE, riscvCcVersion: '13.2.0' }),
+    badCc: commit('one', { ...RECIPE, riscvCcVersion: '14.1.0' }),
   };
 });
 
@@ -179,6 +180,10 @@ describe('CKB reproducible build', () => {
       'wraith-names-type',
     ]);
     expect(build.env.CC_riscv64imac_unknown_none_elf).toBe('riscv64-unknown-elf-gcc');
+    expect(build.env.CFLAGS_riscv64imac_unknown_none_elf).toBe(
+      `-ffile-prefix-map=${build.cwd}=/build -ffile-prefix-map=/home/ci/.cargo=/cargo`,
+    );
+    expect(build.env.CARGO_INCREMENTAL).toBe('0');
     expect(build.env.RUSTFLAGS).toBe(
       `-C link-arg=-s --remap-path-prefix=${build.cwd}=/build --remap-path-prefix=/home/ci/.cargo=/cargo`,
     );
@@ -207,13 +212,13 @@ describe('CKB reproducible build', () => {
     expect(await checked(record(commits.toolchain, 'two'))).toMatch(/toolchain mismatch/);
   });
 
-  it('checks riscvCcVersion when pinned', async () => {
+  it('fails when the installed or commit-pinned riscvCcVersion mismatches', async () => {
     expect(
-      await checked(record(commits.ccPinned, 'one'), {}, undefined, RECIPE.rustToolchain, '13.2.0'),
-    ).toBeNull();
-    expect(
-      await checked(record(commits.ccPinned, 'one'), {}, undefined, RECIPE.rustToolchain, '14.1.0'),
+      await checked(record(commits.one, 'one'), {}, undefined, RECIPE.rustToolchain, '14.1.0'),
     ).toMatch(/toolchain mismatch: .* pins riscv64-unknown-elf-gcc 13\.2\.0, installed is 14\.1\.0/);
+    expect(await checked(record(commits.badCc, 'one'))).toMatch(
+      /toolchain mismatch: .* pins riscv64-unknown-elf-gcc 14\.1\.0, installed is 13\.2\.0/,
+    );
   });
 
   it('fails when the deployed cell data changed', async () => {
@@ -275,20 +280,23 @@ describe('CKB build recipe', () => {
     expect(write({ ...RECIPE, rustToolchain: '1.98' })).toThrow(/rustToolchain/);
     expect(write({ ...RECIPE, target: 'wasm32-unknown-unknown' })).toThrow(/target/);
     expect(write({ ...RECIPE, riscvCc: 'bad compiler' })).toThrow(/riscvCc/);
+    expect(write({ ...RECIPE, riscvCcVersion: undefined })).toThrow(/riscvCcVersion/);
+    expect(write({ ...RECIPE, riscvCcVersion: '13.2' })).toThrow(/riscvCcVersion/);
     expect(write({ ...RECIPE, riscvCcVersion: 'latest' })).toThrow(/riscvCcVersion/);
     expect(write({ ...RECIPE, remapPathPrefix: 'build dir' })).toThrow(/remapPathPrefix/);
     expect(write({ ...RECIPE, packages: [] })).toThrow(/packages/);
   });
 
-  it('is valid in this repository and pins the Rust toolchain and target that CI builds with', () => {
+  it('is valid in this repository and pins the Rust toolchain, GCC version and target that CI builds with', () => {
     const recipe = readCkbRecipe(repoRoot);
     const ci = parseYaml(
       fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'ci.yml'), 'utf8'),
     ) as {
-      env: { RUST_TOOLCHAIN: string };
+      env: { RUST_TOOLCHAIN: string; RISCV_GCC_VERSION: string };
       jobs: { ckb: { steps: Array<{ with?: Record<string, unknown> }> } };
     };
     expect(ci.env.RUST_TOOLCHAIN).toBe(recipe.rustToolchain);
+    expect(ci.env.RISCV_GCC_VERSION).toBe(recipe.riscvCcVersion);
     const rustStep = ci.jobs.ckb.steps.find((s) => s.with?.targets)?.with;
     expect(String(rustStep?.targets)).toBe(recipe.target);
   });
