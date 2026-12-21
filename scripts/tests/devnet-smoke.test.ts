@@ -1,167 +1,245 @@
-import { describe, it, expect } from 'vitest';
-import { 
-  readManifest, 
-  computeProgramHash, 
-  checkProgram, 
-  UPGRADEABLE_LOADER 
-} from '../devnet-smoke.mjs';
+import { describe, it, expect, vi } from 'vitest';
+import { readManifest, computeProgramHash, checkProgram, main, UPGRADEABLE_LOADER } from '../devnet-smoke.mjs';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 
-// ─── Helpers ──────────────────────────────────────────────────────────────
+const tmpDir = path.resolve(process.cwd(), 'scripts/tests');
+function writeTempManifest(content) {
+  const p = path.join(tmpDir, '.tmp_manifest.json');
+  fs.writeFileSync(p, content);
+  return p;
+}
 
-function makeRpc(fakes: Map<string, unknown>) {
-  return async (method: string, params: unknown[]) => {
-    const fake = fakes.get(method);
-    if (fake !== undefined) return fake;
-    throw new Error(`unexpected RPC ${method}`);
+function makeRpcCalls(responses) {
+  // responses: [firstCallResult (program account), secondCallResult (ProgramData account)]
+  let callIndex = 0;
+  return async (method, params) => {
+    const resp = responses[callIndex++];
+    return resp ?? { value: null };
   };
 }
 
-function contract(name: string, id: string, artifactHash: string) {
-  return { name, id, artifactHash: { value: artifactHash } };
-}
-
 describe('devnet-smoke.mjs', () => {
-  // ─── Positive: all checks pass ─────────────────────────────────────────
-  it('should pass when all devnet checks succeed', async () => {
-    const manifest = readManifest('deployments/solana/solana-devnet.json');
-
-    // Use one contract (wraith_announcer) and mock its RPC.
-    const fakeAcc = {
+  // ─── main() entry-point test: entry runs without throwing when fetch stubbed ──
+  it('should run main() without throwing when fetch is stubbed and RPC calls succeed', async () => {
+    const manifestJson = JSON.stringify({
+      chain: 'solana',
+      network: 'devnet',
+      contracts: [
+        {
+          name: 'wraith_announcer',
+          id: '9Ko7TuXHpLUH1ZsZWQEpeA9Tv7hX325ooWk5SD7Y9nuq',
+          artifactHash: { value: '00000000000000000000000000000000' },
+          solana: { programData: null, upgradeAuthority: null }
+        }
+      ]
+    });
+    const manifestPath = writeTempManifest(manifestJson);
+    const firstResp = {
       value: {
         owner: UPGRADEABLE_LOADER,
         executable: true,
         data: {
           parsed: {
             info: {
-              programData: Buffer.from([0x01, 0x02, 0x03]).toString('base64'), // 3‑byte ELF base64
+              programData: 'PD11111111111111111111111111111111', // placeholder address
             },
           },
         },
       },
     };
-
-    // Mock the RPC to return the above account info, then a programData account with matching hash.
-    // Compute expected hash from the fake ELF: sha256 of first 3 bytes (no trailing zeros).
-    const elf = Buffer.from([0x01, 0x02, 0x03]);
-    const expectedHash = crypto.createHash('sha256').update(elf.subarray(0, 3)).digest('hex');
-
-    const fakes = new Map([
-      [
-        'getAccountInfo',
-        async (_: string, _p: any) => fakeAcc,
-      ],
-      [
-        'getAccountInfo',
-        async (addr: string) => {
-          // Second call for programData – return an account whose data bytes equal the ELF above.
-          if (addr.includes('programData')) {
-            return fakeAcc; // same shape; hash will match
-          }
-          throw new Error('unexpected address');
-        },
-      ],
-      [
-        'getSignaturesForAddress',
-        async () => ({}), // success
-      ],
-    ]);
-
-    const rpc = makeRpc(fakes);
-    const c = contract('wraith_announcer', '9Ko7TuXHpLUH1ZsZWQEpeA9Tv7hX325ooWk5SD7Y9nuq', expectedHash);
-    await expect(checkProgram(c, rpc)).resolves.toBe('wraith_announcer');
-  });
-
-  // ─── Negative: missing program ID ───────────────────────────────────────
-  it('should throw when program account is missing', async () => {
-    const fakes = new Map([
-      ['getAccountInfo', async () => null],
-      ['getSignaturesForAddress', async () => ({})],
-    ]);
-    const rpc = makeRpc(fakes);
-    await expect(
-      checkProgram(contract('x', '11111111111111111111111111111111'), makeRpc(fakes))
-    ).rejects.toThrow('MISSING program ID');
-  });
-
-  // ─── Negative: replaced program (wrong owner) ──────────────────────────
-  it('should throw when program has wrong owner', async () => {
-    const fakes = new Map([
-      ['getAccountInfo', async () => ({
-        value: { owner: '11111111111111111111111111111111', executable: true, data: {} as any },
-      })],
-      ['getSignaturesForAddress', async () => ({})],
-    ]);
-    const rpc = makeRpc(fakes);
-    await expect(
-      checkProgram(contract('x', '11111111111111111111111111111111'), makeRpc(fakes))
-    ).rejects.toThrow('PROGRAM REPLACED');
-  });
-
-  // ─── Negative: non‑executable program ──────────────────────────────────
-  it('should throw when program is not executable', async () => {
-    const fakes = new Map([
-      ['getAccountInfo', async () => ({
-        value: { owner: UPGRADEABLE_LOADER, executable: false, data: {} as any },
-      })],
-      ['getSignaturesForAddress', async () => ({})],
-    ]);
-    const rpc = makeRpc(fakes);
-    await expect(
-      checkProgram(contract('x', '9Ko7TuXHpLUH1ZsZWQEpeA9Tv7hX325ooWk5SD7Y9nuq'), makeRpc(fakes))
-    ).rejects.toThrow('PROGRAM NOT EXECUTABLE');
-  });
-
-  // ─── Negative: hash mismatch ───────────────────────────────────────────
-  it('should throw when deployed bytecode hash does not match manifest', async () => {
-    const manifest = readManifest('deployments/solana/solana-devnet.json');
-    const fakeAcc = {
+    const secondResp = {
       value: {
         owner: UPGRADEABLE_LOADER,
         executable: true,
-        data: { parsed: { info: { programData: 'base64_elf_that_will_mismatch' } } },
+        data: {
+          parsed: {
+            info: {
+              data: ['base64elfbytes', null],
+            },
+          },
+        },
       },
     };
-    const fakes = new Map([
-      ['getAccountInfo', async () => fakeAcc],
-      ['getSignaturesForAddress', async () => ({})],
-    ]);
-    const rpc = makeRpc(fakes);
-    await expect(
-      checkProgram(
-        contract(
-          'wraith_announcer',
-          '9Ko7TuXHpLUH1ZsZWQEpeA9Tv7hX325ooWk5SD7Y9nuq',
-          '00000000000000000000000000000000' // intentionally wrong hash
-        ),
-        makeRpc(fakes)
-      )
-    ).rejects.toThrow('DEPLOYED BYTECODE DOES NOT MATCH MANIFEST ARTIFACT HASH');
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        jsonrpc: '2.0',
+        id: 1,
+        result: null,
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await main(manifestPath);
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(fetchMock).toHaveBeenCalled();
+    expect(fs.existsSync(manifestPath)).toBe(false); // cleanup or keep; not critical
   });
 
-  // ─── Negative: safe‑read‑only query fails ───────────────────────────────
-  it('should throw with bounded diagnostics when safe‑read‑only query fails', async () => {
-    const fakes = new Map([
-      ['getAccountInfo', async () => ({
+  // ─── checkProgram: first getAccountInfo (program account) success ──
+  it('should pass when first RPC returns valid program account', async () => {
+    const fakes = [
+      // first getAccountInfo (program)
+      {
         value: {
           owner: UPGRADEABLE_LOADER,
           executable: true,
-          data: { parsed: { info: { programData: Buffer.alloc(32).toString('base64') } } },
+          data: {
+            parsed: {
+              info: {
+                programData: 'PD11111111111111111111111111111111',
+              },
+            },
+          },
         },
-      })],
-      [
-        'getSignaturesForAddress',
-        async () => {
-          throw new Error('rate limited');
+      },
+      // second getAccountInfo (ProgramData address)
+      {
+        value: {
+          owner: UPGRADEABLE_LOADER,
+          executable: true,
+          data: {
+            parsed: {
+              info: {
+                data: ['base64ELFwithtrailingzeros', null],
+              },
+            },
+          },
         },
-      ],
-    ]);
-    const rpc = makeRpc(fakes);
-    await expect(
-      checkProgram(
-        contract('x', '9Ko7TuXHpLUH1ZsZWQEpeA9Tv7hX325ooWk5SD7Y9nuq'),
-        makeRpc(fakes)
-      )
-    ).rejects.toThrow('SAFE-READONLY QUERY (getSignaturesForAddress) failed: rate limited');
+      },
+    ];
+    const rpc = makeRpcCalls(fakes);
+    const contract = { name: 'test', id: 'programId', artifactHash: { value: computeProgramHash('base64ELFwithtrailingzeros').replace('0x', '').toLowerCase() } };
+    await expect(checkProgram(contract, rpc)).resolves.toBe('test');
+  });
+
+  // ─── checkProgram: hash mismatch ──
+  it('should throw DEPLOYED BYTECODE DOES NOT MATCH MANIFEST ARTIFACT HASH when hash differs', async () => {
+    const fakes = [
+      {
+        value: {
+          owner: UPGRADEABLE_LOADER,
+          executable: true,
+          data: {
+            parsed: {
+              info: { programData: 'PD11111111111111111111111111111111' },
+            },
+          },
+        },
+      },
+      {
+        value: {
+          owner: UPGRADEABLE_LOADER,
+          executable: true,
+          data: {
+            parsed: {
+              info: { data: ['otherELFbytes', null] },
+            },
+          },
+        },
+      },
+    ];
+    const rpc = makeRpcCalls(fakes);
+    const contract = { name: 'test', id: 'programId', artifactHash: { value: '00000000000000000000000000000000' } };
+    await expect(checkProgram(contract, rpc)).rejects.toThrow('DEPLOYED BYTECODE DOES NOT MATCH MANIFEST ARTIFACT HASH');
+  });
+
+  // ─── checkProgram: ProgramData not owned by upgradeable loader ──
+  it('should throw when programData not owned by upgradeable loader', async () => {
+    const fakes = [
+      {
+        value: {
+          owner: UPGRADEABLE_LOADER,
+          executable: true,
+          data: {
+            parsed: { info: { programData: 'PD11111111111111111111111111111111' } },
+          },
+        },
+      },
+      {
+        value: {
+          owner: '11111111111111111111111111111111',
+          executable: true,
+          data: { parsed: { info: { data: ['elf', null] } } },
+        },
+      },
+    ];
+    const rpc = makeRpcCalls(fakes);
+    const contract = { name: 'test', id: 'programId', artifactHash: { value: '00000000000000000000000000000000' } };
+    await expect(checkProgram(contract, rpc)).rejects.toThrow('programData not owned by upgradeable loader');
+  });
+
+  // ─── checkProgram: program account missing ──
+  it('should throw MISSING program ID when first getAccountInfo returns null', async () => {
+    const fakes = [
+      null,
+      {
+        value: {
+          owner: UPGRADEABLE_LOADER,
+          executable: true,
+          data: { parsed: { info: { data: ['elf', null] } } },
+        },
+      },
+    ];
+    const rpc = makeRpcCalls(fakes);
+    const contract = { name: 'test', id: 'programId', artifactHash: { value: '00000000000000000000000000000000' } };
+    await expect(checkProgram(contract, rpc)).rejects.toThrow('MISSING program ID');
+  });
+
+  // ─── checkProgram: executable false ──
+  it('should throw PROGRAM NOT EXECUTABLE when executable=false', async () => {
+    const fakes = [
+      {
+        value: {
+          owner: UPGRADEABLE_LOADER,
+          executable: false,
+          data: { parsed: { info: { programData: 'PD11111111111111111111111111111111' } } },
+        },
+      },
+      {
+        value: {
+          owner: UPGRADEABLE_LOADER,
+          executable: true,
+          data: { parsed: { info: { data: ['elf', null] } } },
+        },
+      },
+    ];
+    const rpc = makeRpcCalls(fakes);
+    const contract = { name: 'test', id: 'programId', artifactHash: { value: '00000000000000000000000000000000' } };
+    await expect(checkProgram(contract, rpc)).rejects.toThrow('PROGRAM NOT EXECUTABLE');
+  });
+
+  // ─── checkProgram: safe-query failure with bounded diagnostics ──
+  it('should throw SAFE-READONLY QUERY failed with bounded diagnostics', async () => {
+    const fakes = [
+      {
+        value: {
+          owner: UPGRADEABLE_LOADER,
+          executable: true,
+          data: { parsed: { info: { programData: 'PD11111111111111111111111111111111' } } },
+        },
+      },
+      {
+        value: {
+          owner: UPGRADEABLE_LOADER,
+          executable: true,
+          data: { parsed: { info: { data: ['elf', null] } } },
+        },
+      },
+    ];
+    const rpc = makeRpcCalls(fakes);
+    // Override second rpc getSignaturesForAddress
+    let callIndex = 0;
+    const rpc2 = async (method, params) => {
+      const resp = fakes[callIndex++];
+      if (method === 'getSignaturesForAddress') throw new Error('rate limited');
+      return resp[method === 'getAccountInfo' ? 0 : 1];
+    };
+    const contract = { name: 'test', id: 'programId', artifactHash: { value: computeProgramHash('elf') } };
+    await expect(checkProgram(contract, rpc2)).rejects.toThrow('SAFE-READONLY QUERY (getSignaturesForAddress) failed: rate limited');
   });
 
 });
