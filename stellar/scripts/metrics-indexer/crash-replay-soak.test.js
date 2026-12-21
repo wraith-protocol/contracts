@@ -36,7 +36,7 @@ function metricEvent(ledger, index, value) {
     type: 'contract',
     ledger,
     contractId: ADDRESS,
-    id: ${String(ledger).padStart(19, '0')}-${String(index).padStart(10, '0')},
+    id: `${String(ledger).padStart(19, '0')}-${String(index).padStart(10, '0')}`,
     topic: [symbol('metric'), symbol('st_reg'), symbol('reg_cnt')],
     value: metricValue(value),
   };
@@ -95,9 +95,9 @@ describe('metrics indexer deterministic crash/replay soak', () => {
       async getEvents({ cursor }) {
         const page = cursor === '0' ? 1 : Number(cursor.slice(1)) + 1;
         if (page > pageCount) {
-          return { latestLedger: pageCount * 4, cursor: `p${pageCount}, events: [] };
+          return { latestLedger: pageCount * 4, cursor: `p${pageCount}`, events: [] };
         }
-        return { latestLedger: page * 4, cursor: `p${page}, events: pages[page - 1] };
+        return { latestLedger: page * 4, cursor: `p${page}`, events: pages[page - 1] };
       },
     };
 
@@ -128,15 +128,15 @@ describe('metrics indexer deterministic crash/replay soak', () => {
         await indexer.processEvents();
       } catch (error) {
         assert.match(error.message, /all 1 configured contract poll/);
-        assert.ok(injected, `unexpected poll failure at generated page ${page});
+        assert.ok(injected, `unexpected poll failure at generated page ${page}`);
         await makeIndexer(baseStore, client).processEvents();
       }
     }
 
     const finalDoc = baseStore.load();
     const persistedTotal = finalDoc.series.find((entry) => entry.metric === 'register_count')?.value ?? 0;
-    assert.equal(persistedTotal, expectedTotal, `seed=${seed}; generated pages=${pageCount});
-    assert.equal(finalDoc.contracts[ADDRESS].cursor, `p${pageCount});
+    assert.equal(persistedTotal, expectedTotal, `seed=${seed}; generated pages=${pageCount}`);
+    assert.equal(finalDoc.contracts[ADDRESS].cursor, `p${pageCount}`);
     assert.equal(finalDoc.contracts[ADDRESS].lastEventId, expectedLastEventId);
     assert.ok(beforeWriteCrashes > 0);
     assert.ok(afterWriteCrashes > 0);
@@ -151,11 +151,11 @@ describe('metrics indexer deterministic crash/replay soak', () => {
       crashesBeforeWrite: beforeWriteCrashes,
       crashesAfterWrite: afterWriteCrashes,
       result: 'pass',
-      replay: `SOAK_SEED=${seed} SOAK_PAGES=${pageCount} node --test crash-replay-soak.test.js,
+      replay: `SOAK_SEED=${seed} SOAK_PAGES=${pageCount} node --test crash-replay-soak.test.js`,
     };
     const reportPath = process.env.SOAK_REPORT_PATH ?? join(dir, 'soak-report.json');
-    writeFileSync(reportPath, ${JSON.stringify(report, null, 2)}\n);
-    console.log(`METRICS_INDEXER_SOAK_REPORT=${JSON.stringify(report)});
+    writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`);
+    console.log(`METRICS_INDEXER_SOAK_REPORT=${JSON.stringify(report)}`);
   });
 
   it('rejects reordered duplicate events without advancing committed state', () => {
