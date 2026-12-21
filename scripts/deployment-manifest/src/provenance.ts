@@ -5,6 +5,7 @@ import path from 'node:path';
 import { ckbHashHex, fromHex, keccak256Hex, sha256Hex } from './hash.js';
 import { COMMIT_PATTERN, commitError, type Chain, type Contract } from './manifest.js';
 import { REPO_ROOT } from './paths.js';
+import { recordCkbScript, type CkbTarget } from './record/ckb.js';
 import { jsonRpc } from './record/rpc.js';
 import { normalizeProgramElf, readProgramAccount, type ProgramAccount } from './record/solana.js';
 import { programDataAddress } from './solana-address.js';
@@ -84,7 +85,7 @@ export interface Built {
 }
 
 type CheckedContract = Pick<Contract, 'name' | 'id' | 'sourceCommit' | 'artifactHash'> &
-  Partial<Pick<Contract, 'solana'>>;
+  Partial<Pick<Contract, 'solana' | 'ckb'>>;
 
 export interface Builder {
   /** Build everything once for a checked-out commit (dir is a clean checkout). */
@@ -334,11 +335,177 @@ export function makeSolanaBuilder(deps: SolanaBuilderDeps = {}): Builder {
 
 export const solanaBuilder = makeSolanaBuilder();
 
-/** CKB has no deterministic in-tree build here yet, so nothing can be source-verified. */
-export const BUILDERS: Partial<Record<Chain, Builder>> = {
+/** ckb/build-recipe.json: the toolchain a CKB build at that commit is reproduced with. */
+export interface CkbRecipe {
+  /** Exact Rust toolchain version (`rustc --version`). */
+  rustToolchain: string;
+  /** RISC-V target triple passed to `cargo build --target`. */
+  target: string;
+  /** Cross-compiler executable set via `CC_<target>`. */
+  riscvCc: string;
+  /** Optional exact C compiler version checked via `<riscvCc> -dumpversion`. */
+  riscvCcVersion?: string;
+  /** Path the checkout and CARGO_HOME are remapped under, so the ELF does not embed build paths. */
+  remapPathPrefix: string;
+  /** Workspace packages built into RISC-V script binaries. */
+  packages: string[];
+}
+
+export const CKB_RECIPE = path.join('ckb', 'build-recipe.json');
+
+export function readCkbRecipe(dir: string): CkbRecipe {
+  const file = path.join(dir, CKB_RECIPE);
+  if (!fs.existsSync(file)) throw new Error(`${CKB_RECIPE} is missing at this commit`);
+  const recipe = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<CkbRecipe>;
+  const problems: string[] = [];
+  if (!/^\d+\.\d+\.\d+$/.test(recipe.rustToolchain ?? '')) {
+    problems.push('rustToolchain must be x.y.z');
+  }
+  if (!/^riscv64[a-z0-9_-]*$/.test(recipe.target ?? '')) {
+    problems.push('target must be a riscv64 target triple');
+  }
+  if (!/^[A-Za-z0-9_.-]+$/.test(recipe.riscvCc ?? '')) {
+    problems.push('riscvCc must be a compiler executable name');
+  }
+  if (recipe.riscvCcVersion !== undefined && !/^\d+(?:\.\d+)*$/.test(recipe.riscvCcVersion)) {
+    problems.push('riscvCcVersion must be a numeric version');
+  }
+  if (!/^\/[A-Za-z0-9_/.-]*$/.test(recipe.remapPathPrefix ?? '')) {
+    problems.push('remapPathPrefix must be an absolute POSIX path');
+  }
+  if (
+    !Array.isArray(recipe.packages) ||
+    recipe.packages.length === 0 ||
+    !recipe.packages.every((p) => typeof p === 'string' && SAFE_NAME.test(p))
+  ) {
+    problems.push('packages must be a non-empty list of valid package names');
+  }
+  if (problems.length) throw new Error(`${CKB_RECIPE}: ${problems.join('; ')}`);
+  return recipe as CkbRecipe;
+}
+
+export interface CkbBuilderDeps {
+  /** Run a command and return its stdout. */
+  exec?: (cmd: string, args: string[], opts: { cwd: string; env: NodeJS.ProcessEnv }) => string;
+  /** The deployed script cell, for the live identity check. */
+  fetchScript?: (
+    rpcUrl: string,
+    target: CkbTarget,
+  ) => Promise<Omit<Contract, 'version' | 'sourceCommit'>>;
+  cargoHome?: string;
+}
+
+/**
+ * CKB: `cargo build --target <target> --release --locked` over the pinned packages
+ * in ckb/build-recipe.json, with stripped debug symbols (`-C link-arg=-s`) and
+ * remapped build paths.
+ */
+export function makeCkbBuilder(deps: CkbBuilderDeps = {}): Builder {
+  const exec = deps.exec ?? defaultExec;
+  const fetchScript = deps.fetchScript ?? recordCkbScript;
+  const cargoHome = deps.cargoHome ?? process.env.CARGO_HOME ?? path.join(os.homedir(), '.cargo');
+
+  return {
+    prepare(dir) {
+      const recipe = readCkbRecipe(dir);
+      const ckb = path.join(dir, 'ckb');
+
+      // A different toolchain is a different build: refuse rather than compare.
+      const version = exec('rustc', ['--version'], { cwd: ckb, env: process.env });
+      const installed = /^rustc\s+(\d+\.\d+\.\d+)/.exec(version)?.[1];
+      if (installed !== recipe.rustToolchain) {
+        throw new Error(
+          `toolchain mismatch: ${CKB_RECIPE} pins rustc ${recipe.rustToolchain}, installed rustc is ${installed ?? 'unknown'}`,
+        );
+      }
+      if (recipe.riscvCcVersion !== undefined) {
+        const ccVersion = exec(recipe.riscvCc, ['-dumpversion'], {
+          cwd: ckb,
+          env: process.env,
+        }).trim();
+        if (ccVersion !== recipe.riscvCcVersion) {
+          throw new Error(
+            `toolchain mismatch: ${CKB_RECIPE} pins ${recipe.riscvCc} ${recipe.riscvCcVersion}, installed is ${ccVersion || 'unknown'}`,
+          );
+        }
+      }
+
+      // RUSTFLAGS is space-separated, so a path with whitespace cannot be remapped.
+      for (const p of [ckb, cargoHome]) {
+        if (/\s/.test(p)) throw new Error(`cannot remap a build path with whitespace: ${p}`);
+      }
+      const ccEnvKey = `CC_${recipe.target.replace(/-/g, '_')}`;
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        [ccEnvKey]: recipe.riscvCc,
+        RUSTFLAGS: [
+          '-C link-arg=-s',
+          `--remap-path-prefix=${ckb}=${recipe.remapPathPrefix}`,
+          `--remap-path-prefix=${cargoHome}=/cargo`,
+        ].join(' '),
+      };
+      delete env.CARGO_ENCODED_RUSTFLAGS;
+      delete env.CARGO_TARGET_DIR;
+      exec(
+        'cargo',
+        [
+          'build',
+          '--target',
+          recipe.target,
+          '--release',
+          '--locked',
+          ...recipe.packages.flatMap((pkg) => ['-p', pkg]),
+        ],
+        { cwd: ckb, env },
+      );
+    },
+    collect(dir, name) {
+      if (!SAFE_NAME.test(name)) throw new Error(`unsafe script name "${name}"`);
+      const recipe = readCkbRecipe(dir);
+      const file = path.join(dir, 'ckb', 'target', recipe.target, 'release', name);
+      if (!fs.existsSync(file)) throw new Error(`the build produced no ${name}`);
+      return { bytes: fs.readFileSync(file) };
+    },
+    async checkIdentity(contract, built, rpcUrl) {
+      if (!contract.ckb) return 'no ckb metadata recorded';
+      const builtHash = ckbHashHex(built.bytes);
+      if (
+        contract.ckb.hashType !== 'type' &&
+        contract.id.toLowerCase() !== builtHash.toLowerCase()
+      ) {
+        return `recorded code hash ${contract.id} does not match built data hash ${builtHash} for hashType ${contract.ckb.hashType}`;
+      }
+      if (!rpcUrl) return null;
+
+      let deployed: Omit<Contract, 'version' | 'sourceCommit'>;
+      try {
+        deployed = await fetchScript(rpcUrl, {
+          name: contract.name,
+          txHash: contract.ckb.cellDep.txHash,
+          index: contract.ckb.cellDep.index,
+          hashType: contract.ckb.hashType,
+        });
+      } catch (err) {
+        return `could not read the deployed script (${(err as Error).message})`;
+      }
+      if (deployed.artifactHash.value !== builtHash) {
+        return `deployed cell data hashes to blake2b-256 ${deployed.artifactHash.value}, the build gives ${builtHash}`;
+      }
+      if (deployed.id.toLowerCase() !== contract.id.toLowerCase()) {
+        return `deployed script id is ${deployed.id}, recorded ${contract.id}`;
+      }
+      return null;
+    },
+  };
+}
+
+export const ckbBuilder = makeCkbBuilder();
+
+export const BUILDERS: Record<Chain, Builder> = {
   evm: evmBuilder,
   stellar: stellarBuilder,
   solana: solanaBuilder,
+  ckb: ckbBuilder,
 };
 
 /* -------------------------------------------------------------------------- */
