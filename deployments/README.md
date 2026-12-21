@@ -99,13 +99,12 @@ Every first-party contract carries `provenance`:
 
 - `source-verified`: `sourceCommit` is a full 40-hex commit and building it reproduces
   `artifactHash`. `npm run verify-source` rebuilds and checks this (EVM via Hardhat,
-  Stellar via the `stellar/deploy.sh` build, Solana via the recipe below; contracts
-  with Solidity immutables are compared against the deployed code everywhere except
-  the immutable slots).
+  Stellar via the `stellar/deploy.sh` build, Solana and CKB via the recipes below;
+  contracts with Solidity immutables are compared against the deployed code everywhere
+  except the immutable slots).
 - `unverifiable`: a historical record. `sourceCommit` is `null` and `reason` says why.
   The current EVM, Solana and CKB records are of this kind, because they predate the
-  manifest and no build has been shown to reproduce them. CKB has no reproducible
-  build yet, so it cannot be source-verified.
+  manifest and no build has been shown to reproduce them.
 
 Records written by a deploy script must be `source-verified`: `record` rejects a missing
 or malformed `--source-commit` (only `HEAD` or a full hash), a working tree with
@@ -145,6 +144,40 @@ current devnet records stay `unverifiable` until a commit is attested with this 
 
 ```bash
 npm run attest -- solana --network solana-devnet --contract wraith_announcer --search
+```
+
+### CKB builds
+
+`ckb/build-recipe.json` pins how a commit's RISC-V scripts are rebuilt: the Rust
+toolchain (`rustToolchain`, kept equal to `RUST_TOOLCHAIN` in `ci.yml`), the RISC-V
+target (`riscv64imac-unknown-none-elf`), the cross-compiler (`riscvCc` and exact
+`riscvCcVersion`, checked via `-dumpfullversion` and kept equal to `RISCV_GCC_VERSION`
+in `ci.yml`), the prefix the checkout and `CARGO_HOME` are remapped under so
+the ELF embeds no local paths, and the workspace `packages` to build. The recipe is
+read from the commit being checked, so a commit is always rebuilt with the toolchain
+it declares. The builder:
+
+1. refuses to build when the installed `rustc` or `riscvCc` does not match the pinned
+   versions;
+2. builds the pinned packages with `cargo build --target <target> --release --locked`
+   using `-C link-arg=-s`, `--remap-path-prefix`, `CFLAGS_<target>` `-ffile-prefix-map`,
+   and `CARGO_INCREMENTAL=0`;
+3. collects `target/<target>/release/<script>` and compares its CKB `blake2b-256`
+   hash with `artifactHash`;
+4. checks the script identity: for `data*` hash types, `id` must equal the built
+   data hash, and, when the record has an `rpcUrl`, the cell dep output must still
+   hash to the build and match `id`.
+
+`ci.yml`'s `ckb` job runs `npm run test:ckb-reproducible` to execute a real deterministic
+build/hash fixture across independent clean worktrees under the pinned toolchain.
+A changed source, a different toolchain, or a changed deployed cell each fail. The
+historical `ckb-testnet` records (`wraith-stealth-lock` and `wraith-names-type`,
+deployed on 2026-04-17/18 before this recipe existed) cannot be attested from a
+pinned source commit and remain `unverifiable` until redeployed; `ckb-auth` is
+marked `external: true`.
+
+```bash
+npm run attest -- ckb --network ckb-testnet --contract wraith-stealth-lock --search
 ```
 
 ## Consumers

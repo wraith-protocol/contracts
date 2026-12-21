@@ -1,0 +1,9 @@
+{
+  "$comment": "Reproducible build of the CKB lock and type scripts, read by scripts/deployment-manifest (verify-source, attest). Keep rustToolchain, riscvCcVersion and target in step with .github/workflows/ci.yml; bump any of them only through SUPPLY_CHAIN.md.",
+  "rustToolchain": "1.98.1",
+  "target": "riscv64imac-unknown-none-elf",
+  "riscvCc": "riscv64-unknown-elf-gcc",
+  "riscvCcVersion": "13.2.0",
+  "remapPathPrefix": "/build",
+  "packages": ["wraith-stealth-lock", "wraith-names-type"]
+}

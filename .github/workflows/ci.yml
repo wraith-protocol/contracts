@@ -14,6 +14,7 @@ on:
 # Reviewed toolchain pins. Bump them only through the process in SUPPLY_CHAIN.md.
 env:
   RUST_TOOLCHAIN: '1.98.1'
+  RISCV_GCC_VERSION: '13.2.0'
   RUST_NIGHTLY_TOOLCHAIN: 'nightly-2026-09-01'
   NODE_VERSION: '22.23.2'
   PNPM_VERSION: '10.28.2'
@@ -50,6 +51,8 @@ jobs:
               - 'solana/**'
             ckb:
               - 'ckb/**'
+              - 'scripts/deployment-manifest/src/provenance.ts'
+              - 'scripts/deployment-manifest/test/ckb-*.ts'
 
   evm:
     needs: changes
@@ -637,12 +640,27 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: riscv64imac-unknown-none-elf
       - run: sudo apt-get update && sudo apt-get install -y gcc-riscv64-unknown-elf
+      - name: Verify pinned RISC-V GCC version
+        run: |
+          actual="$(riscv64-unknown-elf-gcc -dumpfullversion)"
+          test "$actual" = "${RISCV_GCC_VERSION}" || {
+            echo "Expected riscv64-unknown-elf-gcc ${RISCV_GCC_VERSION}, got ${actual}"
+            exit 1
+          }
       - run: CC_riscv64imac_unknown_none_elf=riscv64-unknown-elf-gcc cargo build --target riscv64imac-unknown-none-elf --release -p wraith-stealth-lock -p wraith-names-type
       # Transaction-level tests (#195, #281): run both compiled RISC-V artifacts
       # inside ckb-testtool's in-process simulator, including minimized corpus
       # regressions, a bounded deterministic VM sample, and ckb/fuzz unit replay.
       - name: Run CKB lock and type-script integration tests
         run: make test-ci
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Run real CKB reproducible build fixture
+        working-directory: scripts/deployment-manifest
+        run: |
+          npm ci
+          npm run test:ckb-reproducible
       - name: Install cargo-fuzz
         working-directory: ckb/fuzz
         run: cargo install cargo-fuzz --version "=0.12.0" --locked
