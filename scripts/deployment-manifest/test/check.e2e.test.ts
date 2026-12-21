@@ -40,6 +40,7 @@ async function cli(...args: string[]) {
   try {
     const { stdout, stderr } = await run(tsx, [path.join(pkgDir, 'src', 'cli.ts'), ...args], {
       env: { ...process.env, WRAITH_REPO_ROOT: root },
+      shell: process.platform === 'win32',
     });
     return { code: 0, output: stdout + stderr };
   } catch (err) {
@@ -133,7 +134,7 @@ describe('check', () => {
     [
       'Stellar contract IDs',
       'stellar/contract-ids.json',
-      '"stealth-announcer": ""',
+      '"stealth-announcer": "CCJLJ2QRBJAAKIG6ELNQVXLLWMKKWVN5O2FKWUETHZGMPAD4MHK7WVWL"',
       '"stealth-announcer": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"',
       /contract-ids\.json/,
     ],
@@ -212,6 +213,54 @@ describe('check', () => {
     });
   });
 
+  describe('Stellar coverage', () => {
+    const RECORD = 'deployments/stellar/stellar-testnet.json';
+    type Record = { contracts: unknown[]; undeployed?: Array<{ name: string; reason: string }> };
+    const change = (fn: (record: Record) => void) => {
+      const file = path.join(root, RECORD);
+      const record: Record = JSON.parse(fs.readFileSync(file, 'utf8'));
+      fn(record);
+      fs.writeFileSync(file, JSON.stringify(record, null, 2));
+    };
+
+    it('records the two deployed contracts and marks the other two undeployed', () => {
+      const record: Record = JSON.parse(fs.readFileSync(path.join(root, RECORD), 'utf8'));
+      expect(record.contracts).toHaveLength(2);
+      expect(record.undeployed?.map((u) => u.name).sort()).toEqual([
+        'stealth-registry',
+        'stealth-sender',
+      ]);
+    });
+
+    it('fails when a supported Stellar contract is neither recorded nor marked undeployed', async () => {
+      change((record) => {
+        record.undeployed = record.undeployed!.filter((u) => u.name !== 'stealth-sender');
+      });
+      const { code, output } = await cli('check');
+      expect(output).toMatch(/stellar-testnet\.json: \/contracts stealth-sender has no record/);
+      expect(code).toBe(1);
+    });
+
+    it('fails when a Stellar contract is marked undeployed that is also recorded', async () => {
+      change((record) =>
+        record.undeployed!.push({ name: 'stealth-announcer', reason: 'wrongly listed' }),
+      );
+      const { code, output } = await cli('check');
+      expect(output).toMatch(/\(stealth-announcer\) is also recorded under contracts/);
+      expect(code).toBe(1);
+    });
+
+    it('fails when a recorded Stellar contract has no transaction hash', async () => {
+      change((record) => {
+        const [first] = record.contracts as Array<Record_Contract>;
+        first.deployment.txHash = null;
+      });
+      const { code, output } = await cli('check');
+      expect(output).toMatch(/stealth-announcer\) deployment\.txHash is required/);
+      expect(code).toBe(1);
+    });
+  });
+
   it('fails when a record changes without rebuilding the manifest', async () => {
     edit('deployments/solana/solana-devnet.json', '"height": 456215445', '"height": 456215446');
     const { code, output } = await cli('check');
@@ -246,8 +295,14 @@ describe('build', () => {
           sourceCommit: 'a'.repeat(40),
           provenance: { status: 'source-verified' },
           artifactHash: { algorithm: 'sha256', value: `0x${'11'.repeat(32)}` },
-          deployment: { height: 123, txHash: null, deployer: null, timestamp: null },
+          deployment: { height: 123, txHash: '22'.repeat(32), deployer: null, timestamp: null },
+          stellar: { upgradeAuthority: null },
         },
+      ],
+      undeployed: [
+        { name: 'stealth-registry', reason: 'Not deployed in this fixture.' },
+        { name: 'stealth-sender', reason: 'Not deployed in this fixture.' },
+        { name: 'wraith-names', reason: 'Not deployed in this fixture.' },
       ],
     };
     fs.mkdirSync(path.join(root, 'deployments/stellar'), { recursive: true });

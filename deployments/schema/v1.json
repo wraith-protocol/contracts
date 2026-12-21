@@ -198,6 +198,18 @@
               "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
             }
           }
+        },
+        "stellar": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["upgradeAuthority"],
+          "properties": {
+            "upgradeAuthority": {
+              "description": "On-chain governance or upgrade authority (G... account or C... contract), or null when the contract has no upgrade path.",
+              "type": ["string", "null"],
+              "pattern": "^[GC][A-Z2-7]{55}$"
+            }
+          }
         }
       }
     },
@@ -213,7 +225,7 @@
           }
         }
       },
-      "not": { "anyOf": [{ "required": ["ckb"] }, { "required": ["solana"] }] }
+      "not": { "anyOf": [{ "required": ["ckb"] }, { "required": ["solana"] }, { "required": ["stellar"] }] }
     },
     "stellarContract": {
       "properties": {
@@ -221,6 +233,7 @@
         "artifactHash": { "properties": { "algorithm": { "const": "sha256" } } },
         "deployment": {
           "properties": {
+            "txHash": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
             "deployer": { "type": ["string", "null"], "pattern": "^G[A-Z2-7]{55}$" }
           }
         }
@@ -235,7 +248,7 @@
         "id": { "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$" },
         "artifactHash": { "properties": { "algorithm": { "const": "sha256" } } }
       },
-      "not": { "anyOf": [{ "required": ["abi"] }, { "required": ["ckb"] }] }
+      "not": { "anyOf": [{ "required": ["abi"] }, { "required": ["ckb"] }, { "required": ["stellar"] }] }
     },
     "ckbContract": {
       "required": ["ckb"],
@@ -243,7 +256,7 @@
         "id": { "$ref": "#/$defs/hex32" },
         "artifactHash": { "properties": { "algorithm": { "const": "blake2b-256" } } }
       },
-      "not": { "anyOf": [{ "required": ["abi"] }, { "required": ["solana"] }] }
+      "not": { "anyOf": [{ "required": ["abi"] }, { "required": ["solana"] }, { "required": ["stellar"] }] }
     }
   }
 }

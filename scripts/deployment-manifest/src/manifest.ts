@@ -77,6 +77,7 @@ export interface Contract {
     cellDep: { txHash: string; index: number; depType: 'code' | 'dep_group' };
   };
   solana?: { programData: string; upgradeAuthority: string | null };
+  stellar?: { upgradeAuthority: string | null };
 }
 
 export interface Undeployed {
@@ -183,6 +184,14 @@ export function coverageErrors(deployment: Deployment): string[] {
         errors.push(`${where} deployment.txHash is required for a deployed EVM contract`);
       }
       if (!contract.abi) errors.push(`${where} abi is required for a deployed EVM contract`);
+    });
+  }
+  if (deployment.chain === 'stellar') {
+    deployment.contracts.forEach((contract, i) => {
+      const where = `/contracts/${i} (${contract.name})`;
+      if (!contract.deployment.txHash) {
+        errors.push(`${where} deployment.txHash is required for a deployed Stellar contract`);
+      }
     });
   }
   return errors;
