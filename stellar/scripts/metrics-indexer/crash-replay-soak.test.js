@@ -33,8 +33,10 @@ function metricValue(value) {
 
 function metricEvent(ledger, index, value) {
   return {
-    type: 'contract', ledger, contractId: ADDRESS,
-    id: ``${String(ledger).padStart(19, '0')}-${String(index).padStart(10, '0')}``,
+    type: 'contract',
+    ledger,
+    contractId: ADDRESS,
+    id: ${String(ledger).padStart(19, '0')}-${String(index).padStart(10, '0')},
     topic: [symbol('metric'), symbol('st_reg'), symbol('reg_cnt')],
     value: metricValue(value),
   };
@@ -56,11 +58,6 @@ function makeIndexer(store, client) {
   return createIndexer({ client, contracts: CONTRACTS, store, pageLimit: 100, now: () => 1 });
 }
 
-async function metricTotal(indexer) {
-  const sample = await indexer.register.getSingleMetric('wraith_register_count').get();
-  return sample.values.reduce((sum, item) => sum + item.value, 0);
-}
-
 describe('metrics indexer deterministic crash/replay soak', () => {
   const dirs = [];
   afterEach(() => {
@@ -75,30 +72,38 @@ describe('metrics indexer deterministic crash/replay soak', () => {
     dirs.push(dir);
     const statePath = join(dir, 'checkpoint.json');
     const baseStore = makeStore(statePath);
+    const pages = [];
     let expectedTotal = 0;
-    let beforeWriteCrashes = 0;
-    let afterWriteCrashes = 0;
     let generatedEvents = 0;
+    let expectedLastEventId = null;
+
+    // Generate once: a retry after a crash receives identical events for its cursor.
+    for (let page = 1; page <= pageCount; page += 1) {
+      const count = 1 + Math.floor(random() * 3);
+      const events = [];
+      for (let index = 1; index <= count; index += 1) {
+        const value = 1 + Math.floor(random() * 5);
+        events.push(metricEvent(page * 4, index, value));
+        expectedTotal += value;
+        generatedEvents += 1;
+      }
+      pages.push(events);
+      expectedLastEventId = events.at(-1).id;
+    }
 
     const client = {
       async getEvents({ cursor }) {
         const page = cursor === '0' ? 1 : Number(cursor.slice(1)) + 1;
-        if (page > pageCount) return { latestLedger: pageCount * 4, cursor: `p${pageCount}`, events: [] };
-        const count = 1 + Math.floor(random() * 3);
-        const events = [];
-        for (let index = 1; index <= count; index += 1) {
-          const value = 1 + Math.floor(random() * 5);
-          expectedTotal += value;
-          generatedEvents += 1;
-          events.push(metricEvent(page * 4, index, value));
+        if (page > pageCount) {
+          return { latestLedger: pageCount * 4, cursor: `p${pageCount}, events: [] };
         }
-        return { latestLedger: page * 4, cursor: `p${page}`, events };
+        return { latestLedger: page * 4, cursor: `p${page}, events: pages[page - 1] };
       },
     };
 
+    let beforeWriteCrashes = 0;
+    let afterWriteCrashes = 0;
     for (let page = 1; page <= pageCount; page += 1) {
-      // Each page is processed by a fresh indexer, matching a real process restart.
-      // Deterministic faults cover both sides of the checkpoint's durable save.
       const fault = page % 19 === 0 ? 'before' : page % 23 === 0 ? 'after' : null;
       let injected = false;
       const store = {
@@ -117,23 +122,22 @@ describe('metrics indexer deterministic crash/replay soak', () => {
           }
         },
       };
+
       const indexer = makeIndexer(store, client);
       try {
         await indexer.processEvents();
       } catch (error) {
         assert.match(error.message, /all 1 configured contract poll/);
-        assert.ok(injected, `unexpected poll failure at generated page ${page}`);
-        // Restart from the actual persisted checkpoint, never the failed process memory.
-        const restarted = makeIndexer(baseStore, client);
-        await restarted.processEvents();
+        assert.ok(injected, `unexpected poll failure at generated page ${page});
+        await makeIndexer(baseStore, client).processEvents();
       }
     }
 
     const finalDoc = baseStore.load();
     const persistedTotal = finalDoc.series.find((entry) => entry.metric === 'register_count')?.value ?? 0;
-    assert.equal(persistedTotal, expectedTotal, `seed=${seed}; generated pages=${pageCount}`);
-    assert.equal(finalDoc.contracts[ADDRESS].cursor, `p${pageCount}`);
-    assert.equal(finalDoc.contracts[ADDRESS].lastEventId, metricEvent(pageCount * 4, 3, 1).id);
+    assert.equal(persistedTotal, expectedTotal, `seed=${seed}; generated pages=${pageCount});
+    assert.equal(finalDoc.contracts[ADDRESS].cursor, `p${pageCount});
+    assert.equal(finalDoc.contracts[ADDRESS].lastEventId, expectedLastEventId);
     assert.ok(beforeWriteCrashes > 0);
     assert.ok(afterWriteCrashes > 0);
 
@@ -147,11 +151,11 @@ describe('metrics indexer deterministic crash/replay soak', () => {
       crashesBeforeWrite: beforeWriteCrashes,
       crashesAfterWrite: afterWriteCrashes,
       result: 'pass',
-      replay: `SOAK_SEED=${seed} SOAK_PAGES=${pageCount} node --test crash-replay-soak.test.js`,
+      replay: `SOAK_SEED=${seed} SOAK_PAGES=${pageCount} node --test crash-replay-soak.test.js,
     };
     const reportPath = process.env.SOAK_REPORT_PATH ?? join(dir, 'soak-report.json');
-    writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\\n`);
-    console.log(`METRICS_INDEXER_SOAK_REPORT=${JSON.stringify(report)}`);
+    writeFileSync(reportPath, ${JSON.stringify(report, null, 2)}\n);
+    console.log(`METRICS_INDEXER_SOAK_REPORT=${JSON.stringify(report)});
   });
 
   it('rejects reordered duplicate events without advancing committed state', () => {
