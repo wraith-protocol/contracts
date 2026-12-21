@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 
+export const RPC_URL = 'https://api.devnet.solana.com';
 export const UPGRADEABLE_LOADER = 'BPFLoaderUpgradeab1e11111111111111111111111';
 
 export function readManifest(manifestPath) {
@@ -17,6 +18,7 @@ export function computeProgramHash(programDataBase64) {
 }
 
 export async function checkProgram(contract, rpc) {
+  // Step 1: program account info.
   const acc = await rpc('getAccountInfo', [contract.id, { encoding: 'jsonParsed' }]);
   if (!acc || !acc.value) {
     throw new Error(`${contract.name}: MISSING program ID ${contract.id}`);
@@ -31,7 +33,19 @@ export async function checkProgram(contract, rpc) {
   if (!pdInfo || !pdInfo.programData) {
     throw new Error(`${contract.name}: MISSING or empty programData`);
   }
-  const hash = computeProgramHash(pdInfo.programData);
+  // Step 2: fetch the ProgramData *address* and its data bytes (ELF base64).
+  const pdAcc = await rpc('getAccountInfo', [pdInfo.programData, { encoding: 'jsonParsed' }]);
+  if (!pdAcc || !pdAcc.value) {
+    throw new Error(`${contract.name}: MISSING programData account`);
+  }
+  if (pdAcc.value.owner !== UPGRADEABLE_LOADER) {
+    throw new Error(`${contract.name}: programData not owned by upgradeable loader`);
+  }
+  const elfBase64 = pdAcc.value.data?.parsed?.info?.data?.[0];
+  if (!elfBase64) {
+    throw new Error(`${contract.name}: MISSING program data bytes (ELF)`);
+  }
+  const hash = computeProgramHash(elfBase64);
   const expected = String(contract.artifactHash.value).replace('0x', '').toLowerCase();
   if (hash.toLowerCase() !== expected) {
     throw new Error(
@@ -56,11 +70,10 @@ export async function runSmoke(manifest, rpc) {
   }
 }
 
-// Entry point: only execute when run directly on the module file.
-if (process.argv[1] && process.argv[1].endsWith('devnet-smoke.mjs')) {
-  const manifest = readManifest('./deployments/solana/solana-devnet.json');
+export async function main(manifestPath, rpcUrl = RPC_URL) {
+  const manifest = readManifest(manifestPath);
   const rpc = async (method, params) => {
-    const res = await fetch(RPC_URL, {
+    const res = await fetch(rpcUrl, {
       method,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
@@ -69,12 +82,13 @@ if (process.argv[1] && process.argv[1].endsWith('devnet-smoke.mjs')) {
     if (j.error) throw new Error(JSON.stringify(j.error));
     return j.result;
   };
-  try {
-    await runSmoke(manifest, rpc);
-    console.log('\nAll devnet smoke checks passed.');
-    process.exit(0);
-  } catch (error) {
+  await runSmoke(manifest, rpc);
+}
+
+// Entry point: only execute when run directly on the module file.
+if (process.argv[1] && process.argv[1].endsWith('devnet-smoke.mjs')) {
+  main('./deployments/solana/solana-devnet.json').catch((error) => {
     console.error(`\nSmoke check FAILED: ${error.message}`);
     process.exit(1);
-  }
+  });
 }
