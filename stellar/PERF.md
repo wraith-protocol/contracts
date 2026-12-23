@@ -139,7 +139,7 @@ ownership checks.
 ## Current Numbers
 
 <!-- BENCH:CURRENT:START -->
-These are the harness results from this checkout (measured 2026-11-28, commit `d5a4727df481`).
+These are the harness results from this checkout (measured 2026-12-23, commit `c5d4f1a7188b`).
 
 | Contract | Function | Parameters | Instructions | Mem bytes | Read entries | Write entries | Read bytes | Write bytes | Event bytes |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
