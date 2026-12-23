@@ -195,6 +195,11 @@ If a journal exists, `deploy.sh` refuses to start until you choose:
   checks each journaled contract on chain: it must exist, run the journaled wasm
   and sit at the ID this deployer creates with the run's salt. If anything
   differs, it stops without submitting, recording or editing the journal.
+  Recording rewrites tracked files (`deployments/manifest.json`, the README table,
+  `stellar/contract-ids.json`), so a run that stopped after recording leaves the
+  tree modified. Those files do not block a resume while they are exactly what the
+  tool generates from the committed versions and this run's record. Any other
+  change, including a hand edit to one of them, still does.
 - `--abandon` moves the journal aside as `*.abandoned-<time>.json`. Contracts
   already deployed stay on chain and are not recorded.
 

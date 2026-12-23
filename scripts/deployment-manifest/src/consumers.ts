@@ -16,11 +16,14 @@ import { SUBGRAPH_TEMPLATE, templateErrors } from './subgraph.js';
 /**
  * A checked-in file that repeats deployment data. `check` reports every
  * disagreement with the manifest; `write`, where present, regenerates the file.
+ * `render` gives the content `write` would leave in `rel` had it read `current`
+ * there, or null when it does not write that file.
  */
 export interface Consumer {
   name: string;
   check(manifest: Manifest): string[];
   write?(manifest: Manifest): boolean;
+  render?(rel: string, current: string, manifest: Manifest): string | null;
 }
 
 const read = (rel: string) => fs.readFileSync(repoPath(rel), 'utf8');
@@ -89,6 +92,11 @@ const instantConfigs: Consumer = {
         changed;
     }
     return changed;
+  },
+  render(rel, current, manifest) {
+    const network = rel.match(/^evm\/subgraph\/([^/]+)\/instant-config\.json$/)?.[1];
+    const deployment = network && findDeployment(manifest, 'evm', network);
+    return deployment ? serialize(renderInstantConfig(JSON.parse(current), deployment)) : null;
   },
 };
 
@@ -314,6 +322,7 @@ const stellarContractIds: Consumer = {
         ];
   },
   write: (manifest) => writeIfChanged(CONTRACT_IDS, renderContractIds(manifest)),
+  render: (rel, _current, manifest) => (rel === CONTRACT_IDS ? renderContractIds(manifest) : null),
 };
 
 // ─── README ──────────────────────────────────────────────────────────────────
@@ -385,6 +394,7 @@ const readme: Consumer = {
     const rendered = renderReadme(read(README), manifest);
     return rendered !== null && writeIfChanged(README, rendered);
   },
+  render: (rel, current, manifest) => (rel === README ? renderReadme(current, manifest) : null),
 };
 
 export const CONSUMERS: Consumer[] = [

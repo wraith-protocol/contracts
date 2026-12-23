@@ -4,10 +4,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { sha256Hex } from './hash.js';
+import { changedSources } from './run-output.js';
 import {
   STELLAR_CONTRACTS,
   deployStellar,
   recordNetworkOf,
+  type Journal,
   type StellarDeployDeps,
 } from './stellar-deploy.js';
 import { decodeInstanceEntry } from './stellar-xdr.js';
@@ -27,7 +29,7 @@ import {
   type Undeployed,
 } from './manifest.js';
 import { MANIFEST_PATH, REPO_ROOT, recordPath, repoPath } from './paths.js';
-import { SourceSession, candidateCommits, dirtyFiles, resolveSourceCommit } from './provenance.js';
+import { SourceSession, candidateCommits, resolveSourceCommit } from './provenance.js';
 import { ckbNetworkId, recordCkbScript } from './record/ckb.js';
 import { evmNetworkId, recordEvmContract } from './record/evm.js';
 import { recordSolanaProgram, solanaNetworkId } from './record/solana.js';
@@ -261,7 +263,8 @@ const NETWORK_ID: Record<Chain, (rpc: string) => Promise<string>> = {
   ckb: ckbNetworkId,
 };
 
-async function record(chain: Chain, argv: string[]): Promise<void> {
+/** `run` is the deploy run being recorded, whose own earlier output is not a source change. */
+async function record(chain: Chain, argv: string[], run?: Journal): Promise<void> {
   const { values } = parseArgs({
     args: argv,
     options: {
@@ -307,7 +310,7 @@ async function record(chain: Chain, argv: string[]): Promise<void> {
     );
   }
   if (sourceCommit && recordedBy === 'deploy-script') {
-    const dirty = dirtyFiles();
+    const dirty = changedSources(run);
     if (dirty.length) {
       throw new Error(
         `working tree has uncommitted changes, so ${sourceCommit} is not what was built:\n${dirty.join('\n')}`,
@@ -649,8 +652,8 @@ async function deployStellarCommand(argv: string[]): Promise<void> {
         admin,
       );
     },
-    async sourceCommit() {
-      const dirty = dirtyFiles();
+    async sourceCommit(run) {
+      const dirty = changedSources(run);
       if (dirty.length) {
         throw new Error(`working tree has uncommitted changes:\n${dirty.join('\n')}`);
       }
@@ -679,7 +682,7 @@ async function deployStellarCommand(argv: string[]): Promise<void> {
         ]),
         ...(values.version ?? []).flatMap((v) => ['--version', v]),
       ];
-      await record('stellar', args);
+      await record('stellar', args, journal);
     },
     recordExists: (recordNetwork) => fs.existsSync(recordPath('stellar', recordNetwork)),
     now: () => new Date().toISOString(),

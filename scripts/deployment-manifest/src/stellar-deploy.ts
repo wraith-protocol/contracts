@@ -49,8 +49,12 @@ export interface StellarDeployDeps {
   expectedContractId(salt: string): Promise<string>;
   deploy(wasmPath: string, salt: string): Promise<string>;
   init(senderId: string, announcerId: string, admin: string): Promise<void>;
-  /** Full hash of the commit being deployed; throws if the tree is dirty. */
-  sourceCommit(): Promise<string>;
+  /**
+   * Full hash of the commit being deployed; throws if the tree is dirty. When
+   * resuming, `run` is the journal, and files that recording it generated do not
+   * count as changes.
+   */
+  sourceCommit(run?: Journal): Promise<string>;
   wasmHash(wasmPath: string): string;
   randomSalt(): string;
   /** Write the canonical deployments/ record for these contracts. */
@@ -130,7 +134,7 @@ async function verifyContext(
       `RPC is network "${passphrase}", the journal is for "${journal.networkPassphrase}"`,
     );
   }
-  const commit = await deps.sourceCommit();
+  const commit = await deps.sourceCommit(journal);
   if (commit !== journal.sourceCommit) {
     problems.push(`HEAD is ${commit}, the run started from ${journal.sourceCommit}`);
   }

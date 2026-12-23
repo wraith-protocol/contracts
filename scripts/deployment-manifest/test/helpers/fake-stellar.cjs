@@ -1,0 +1,87 @@
+// Stands in for the `stellar` and `cargo` binaries. The ledger is the JSON file at
+// FAKE_LEDGER, which the test's RPC server reads too. Loaded with `node --require`,
+// so it does nothing in a node process that was not started as one of those binaries.
+const { createHash } = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
+function contractStrkey(payload) {
+  const body = [2 << 3, ...payload];
+  let crc = 0;
+  for (const byte of body) {
+    crc ^= byte << 8;
+    for (let i = 0; i < 8; i++) crc = (crc & 0x8000 ? (crc << 1) ^ 0x1021 : crc << 1) & 0xffff;
+  }
+  const bits = [...body, crc & 0xff, crc >> 8].map((b) => b.toString(2).padStart(8, '0')).join('');
+  return bits
+    .match(/.{5}/g)
+    .map((b) => ALPHABET[parseInt(b, 2)])
+    .join('');
+}
+
+function main(args) {
+  const flag = (name) => args[args.indexOf(name) + 1];
+  const command = args.join(' ');
+  if (command.startsWith('build ')) {
+    const out = path.join('target', 'wasm32-unknown-unknown', 'release');
+    fs.mkdirSync(out, { recursive: true });
+    for (const crate of [
+      'stealth-announcer',
+      'stealth-registry',
+      'stealth-sender',
+      'wraith-names',
+    ]) {
+      const wasm = path.join(out, `${crate.replace(/-/g, '_')}.wasm`);
+      fs.copyFileSync(path.join(crate, 'src', 'lib.rs'), wasm);
+    }
+    return;
+  }
+  if (command.startsWith('contract optimize ')) {
+    fs.copyFileSync(flag('--wasm'), flag('--wasm-out'));
+    return;
+  }
+
+  const ledger = JSON.parse(fs.readFileSync(process.env.FAKE_LEDGER, 'utf8'));
+  const save = () => fs.writeFileSync(process.env.FAKE_LEDGER, JSON.stringify(ledger));
+  const idFor = (salt) =>
+    contractStrkey(createHash('sha256').update(`${ledger.deployer}:${salt}`).digest());
+
+  if (command.startsWith('keys address ')) {
+    console.log(ledger.deployer);
+  } else if (command.startsWith('contract id wasm ')) {
+    console.log(idFor(flag('--salt')));
+  } else if (command.startsWith('contract deploy ')) {
+    if (ledger.failDeployAt === ledger.deploys) throw new Error('deploy: connection lost');
+    const id = idFor(flag('--salt'));
+    if (ledger.contracts[id]) throw new Error(`contract ${id} already exists`);
+    const wasm = fs.readFileSync(flag('--wasm'));
+    ledger.contracts[id] = { wasmHash: createHash('sha256').update(wasm).digest('hex') };
+    ledger.deploys++;
+    save();
+    console.log(id);
+  } else if (command.startsWith('contract invoke ')) {
+    if (ledger.failInit) throw new Error('init: connection lost');
+    const sender = ledger.contracts[flag('--id')];
+    if (sender.announcer) throw new Error('AlreadyInitialized');
+    sender.announcer = flag('--announcer');
+    sender.admin = flag('--admin');
+    ledger.inits++;
+    save();
+  } else {
+    throw new Error(`unexpected command: ${command}`);
+  }
+}
+
+const [first, ...rest] = process.argv.slice(1);
+const command = first && path.basename(first);
+if (['keys', 'contract', 'build'].includes(command)) {
+  try {
+    main([command, ...rest]);
+    process.exit(0);
+  } catch (err) {
+    console.error(err.message);
+    process.exit(1);
+  }
+}

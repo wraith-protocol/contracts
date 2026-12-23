@@ -21,6 +21,7 @@ import {
   type ContractInstance,
   type ScVal,
 } from '../src/stellar-xdr.js';
+import { u32, xAccount, xContract, xKey } from './helpers/stellar-xdr.js';
 
 const PASSPHRASE = 'Test SDF Network ; September 2015';
 const COMMIT = 'ab'.repeat(20);
@@ -399,22 +400,6 @@ describe('abandon', () => {
 /* -------------------------------------------------------------------------- */
 /* XDR                                                                         */
 /* -------------------------------------------------------------------------- */
-
-const u32 = (n: number) => [(n >>> 24) & 0xff, (n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];
-const opaque = (bytes: Uint8Array) => [
-  ...u32(bytes.length),
-  ...bytes,
-  ...new Array((4 - (bytes.length % 4)) % 4).fill(0),
-];
-const xSymbol = (s: string) => [...u32(15), ...opaque(new TextEncoder().encode(s))];
-const xKey = (variant: string) => [...u32(16), ...u32(1), ...u32(1), ...xSymbol(variant)];
-const xContract = (id: string) => [...u32(18), ...u32(1), ...decodeStrkey(id, STRKEY_CONTRACT)];
-const xAccount = (id: string) => [
-  ...u32(18),
-  ...u32(0),
-  ...u32(0),
-  ...decodeStrkey(id, STRKEY_ACCOUNT),
-];
 
 describe('decodeInstanceEntry', () => {
   const self = encodeStrkey(new Uint8Array(32).fill(3), STRKEY_CONTRACT);
