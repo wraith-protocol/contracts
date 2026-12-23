@@ -270,6 +270,16 @@ fn transfer_parent_in_place(env: &Env, contract_id: &Address, parent: &str, new_
     });
 }
 
+/// Last live ledger of an entry the contract has just written at `seq`: `extend_ttl` renews
+/// a new entry, or one with at most `TTL_THRESHOLD` ledgers left, and otherwise leaves the
+/// existing lifetime (`prev`) as it was.
+fn live_until_after_write(prev: Option<u32>, seq: u32) -> u32 {
+    match prev {
+        Some(until) if until.saturating_sub(seq) > TTL_THRESHOLD => until,
+        _ => seq + TTL_EXTEND_TO,
+    }
+}
+
 #[derive(Clone, Debug)]
 struct LiveParent {
     owner: usize,
@@ -707,11 +717,14 @@ fn apply_subdomain_op(
                                 0
                             }
                         };
-                        model.dead_children[parent][child] = None;
+                        let replaced = model.dead_children[parent][child].take();
                         model.children[parent][child] = Some(LiveChild {
                             meta: meta_arr,
                             era,
-                            live_until: seq + TTL_EXTEND_TO,
+                            live_until: live_until_after_write(
+                                replaced.map(|slot| slot.name_live_until),
+                                seq,
+                            ),
                             reverse_live_until: seq + TTL_EXTEND_TO,
                         });
                     }
@@ -780,11 +793,14 @@ fn apply_subdomain_op(
                     }
                 };
                 for (c_idx, c_meta) in planned_child_metas {
-                    model.dead_children[parent][c_idx] = None;
+                    let replaced = model.dead_children[parent][c_idx].take();
                     model.children[parent][c_idx] = Some(LiveChild {
                         meta: c_meta,
                         era,
-                        live_until: seq + TTL_EXTEND_TO,
+                        live_until: live_until_after_write(
+                            replaced.map(|slot| slot.name_live_until),
+                            seq,
+                        ),
                         reverse_live_until: seq + TTL_EXTEND_TO,
                     });
                 }
@@ -810,7 +826,7 @@ fn apply_subdomain_op(
                 let c_state = model.children[parent][child].as_mut().unwrap();
                 let old_meta = c_state.meta;
                 c_state.meta = new_meta_arr;
-                c_state.live_until = seq + TTL_EXTEND_TO;
+                c_state.live_until = live_until_after_write(Some(c_state.live_until), seq);
                 c_state.reverse_live_until = seq + TTL_EXTEND_TO;
                 model.retired_metas.push(old_meta);
             }
@@ -853,7 +869,10 @@ fn apply_subdomain_op(
                     model.retire_live_children_of(parent);
                     if let Some(era) = model.parent_eras[parent] {
                         model.parent_eras[parent] = Some(era + 1);
-                        model.parent_era_live_until[parent] = Some(seq + TTL_EXTEND_TO);
+                        model.parent_era_live_until[parent] = Some(live_until_after_write(
+                            model.parent_era_live_until[parent],
+                            seq,
+                        ));
                     }
                 }
             }
@@ -1298,6 +1317,71 @@ proptest! {
         trigger in expiry_trigger_strategy()
     ) {
         run_subdomain_expiry_sequence(prefix, trigger)?;
+    }
+}
+
+/// Rewriting an entry that still exists does not restart its lifetime: `extend_ttl` leaves
+/// it alone while more than `TTL_THRESHOLD` ledgers remain. Covers each such rewrite (a
+/// retired child replaced, a child updated, an era advanced), with the first sequence being
+/// the input that failed in CI.
+#[test]
+fn subdomain_model_matches_entry_lifetimes_after_rewrites() {
+    let register = SubdomainOp::BulkRegisterChildren {
+        actor: 3,
+        parent: 0,
+        include_parent: true,
+        second_child: false,
+    };
+    let release = SubdomainOp::ReleaseParent {
+        actor: 3,
+        parent: 0,
+    };
+    let update = SubdomainOp::UpdateChild {
+        actor: 3,
+        parent: 0,
+        child: 0,
+    };
+    for rewrite in [release, update] {
+        for delta in [1, 12_000] {
+            let prefix = vec![
+                register.clone(),
+                SubdomainOp::AdvanceWithinWindow { delta },
+                rewrite.clone(),
+            ];
+            let (env, contract_id, client, actors, mut model) = replay_prefix(&prefix).unwrap();
+            ensure_target_subtree(&env, &contract_id, &client, &actors, &mut model).unwrap();
+
+            let live_until =
+                |key: DataKey| env.ledger().sequence() + persistent_ttl(&env, &contract_id, &key);
+            let parent = model.parents[0].as_ref().unwrap();
+            let child = model.children[0][0].as_ref().unwrap();
+            assert_eq!(
+                (
+                    child.live_until,
+                    child.reverse_live_until,
+                    parent.live_until,
+                    model.parent_era_live_until[0].unwrap(),
+                ),
+                (
+                    live_until(DataKey::Name(name_hash(&env, &dotted_name(0, 0)))),
+                    live_until(DataKey::Reverse(sha256_bytes(&env, &child.meta))),
+                    live_until(DataKey::Name(name_hash(&env, PARENTS[0]))),
+                    live_until(DataKey::SubdomainEra(name_hash(&env, PARENTS[0]))),
+                ),
+                "after {prefix:?}"
+            );
+
+            for trigger in [
+                ExpiryTrigger::WholeSubtreeAtExpiryPlusOne,
+                ExpiryTrigger::ParentArchivedWhileChildLive,
+                ExpiryTrigger::ChildArchivedWhileParentLive,
+                ExpiryTrigger::LastLedgerLiveThenRenewed {
+                    extra_extension: 10_000,
+                },
+            ] {
+                run_subdomain_expiry_sequence(prefix.clone(), trigger).unwrap();
+            }
+        }
     }
 }
 
