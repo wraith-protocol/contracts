@@ -7,8 +7,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 
-import { nativeToScVal, xdr } from '@stellar/stellar-sdk';
-
 import {
   CursorIntegrityError,
   CursorStateCorruptError,
@@ -20,25 +18,16 @@ import { createIndexer } from './index.js';
 
 const ADDRESS = 'C'.repeat(55) + 'R';
 const CONTRACTS = { stealthRegistry: ADDRESS };
-const symbol = (value) => xdr.ScVal.scvSymbol(value).toXDR('base64');
 
-function metricValue(value) {
-  return xdr.ScVal.scvVec([
-    nativeToScVal(value, { type: 'i128' }),
-    xdr.ScVal.scvVec([
-      xdr.ScVal.scvVec([xdr.ScVal.scvSymbol('scheme_id'), nativeToScVal(1, { type: 'i128' })]),
-    ]),
-  ]).toXDR('base64');
-}
-
+// Events are already decoded to native JS by the RPC client's transport layer.
 function metricEvent(ledger, index, value) {
   return {
     type: 'contract',
     ledger,
     contractId: ADDRESS,
     id: `${String(ledger).padStart(19, '0')}-${String(index).padStart(10, '0')}`,
-    topic: [symbol('metric'), symbol('st_reg'), symbol('reg_cnt')],
-    value: metricValue(value),
+    topic: ['metric', 'st_reg', 'reg_cnt'],
+    value: [value, [['scheme_id', 1]]],
   };
 }
 
