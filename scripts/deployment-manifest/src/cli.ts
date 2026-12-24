@@ -9,7 +9,6 @@ import {
   STELLAR_CONTRACTS,
   deployStellar,
   recordNetworkOf,
-  type Journal,
   type StellarDeployDeps,
 } from './stellar-deploy.js';
 import { decodeInstanceEntry } from './stellar-xdr.js';
@@ -29,7 +28,7 @@ import {
   type Undeployed,
 } from './manifest.js';
 import { MANIFEST_PATH, REPO_ROOT, recordPath, repoPath } from './paths.js';
-import { SourceSession, candidateCommits, resolveSourceCommit } from './provenance.js';
+import { SourceSession, candidateCommits, dirtyPaths, resolveSourceCommit } from './provenance.js';
 import { ckbNetworkId, recordCkbScript } from './record/ckb.js';
 import { evmNetworkId, recordEvmContract } from './record/evm.js';
 import { recordSolanaProgram, solanaNetworkId } from './record/solana.js';
@@ -263,8 +262,8 @@ const NETWORK_ID: Record<Chain, (rpc: string) => Promise<string>> = {
   ckb: ckbNetworkId,
 };
 
-/** `run` is the deploy run being recorded, whose own earlier output is not a source change. */
-async function record(chain: Chain, argv: string[], run?: Journal): Promise<void> {
+/** Read the deployments `record` was asked for and return the complete new record. */
+async function composeRecord(chain: Chain, argv: string[]): Promise<Deployment> {
   const { values } = parseArgs({
     args: argv,
     options: {
@@ -310,7 +309,7 @@ async function record(chain: Chain, argv: string[], run?: Journal): Promise<void
     );
   }
   if (sourceCommit && recordedBy === 'deploy-script') {
-    const dirty = changedSources(run);
+    const dirty = dirtyPaths();
     if (dirty.length) {
       throw new Error(
         `working tree has uncommitted changes, so ${sourceCommit} is not what was built:\n${dirty.join('\n')}`,
@@ -392,13 +391,22 @@ async function record(chain: Chain, argv: string[], run?: Journal): Promise<void
   const errors = validateDeployment(deployment);
   if (!errors.length) errors.push(...coverageErrors(deployment));
   if (errors.length) fail(errors);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, serialize(deployment));
   console.log(
     `✓ ${path.relative(REPO_ROOT, file)}: ${recorded.map((c) => c.name).join(', ') || 'no new contracts'}` +
       (undeployed.size ? ` (undeployed: ${[...undeployed.keys()].join(', ')})` : ''),
   );
+  return deployment;
+}
+
+function writeRecord(file: string, content: string): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, content);
   build();
+}
+
+async function record(chain: Chain, argv: string[]): Promise<void> {
+  const deployment = await composeRecord(chain, argv);
+  writeRecord(recordPath(chain, deployment.network), serialize(deployment));
 }
 
 async function verify(): Promise<void> {
@@ -661,7 +669,7 @@ async function deployStellarCommand(argv: string[]): Promise<void> {
     },
     wasmHash: (p) => sha256Hex(fs.readFileSync(p)),
     randomSalt: () => randomBytes(32).toString('hex'),
-    async writeRecord(journal) {
+    async composeRecord(journal) {
       const args = [
         '--network',
         journal.recordNetwork,
@@ -682,9 +690,14 @@ async function deployStellarCommand(argv: string[]): Promise<void> {
         ]),
         ...(values.version ?? []).flatMap((v) => ['--version', v]),
       ];
-      await record('stellar', args, journal);
+      return serialize(await composeRecord('stellar', args));
     },
-    recordExists: (recordNetwork) => fs.existsSync(recordPath('stellar', recordNetwork)),
+    writeRecord: (recordNetwork, content) =>
+      writeRecord(recordPath('stellar', recordNetwork), content),
+    readRecord(recordNetwork) {
+      const file = recordPath('stellar', recordNetwork);
+      return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+    },
     now: () => new Date().toISOString(),
     log: (line) => console.log(line),
   };

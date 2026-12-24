@@ -1,6 +1,7 @@
 // Stands in for the `stellar` and `cargo` binaries. The ledger is the JSON file at
 // FAKE_LEDGER, which the test's RPC server reads too. Loaded with `node --require`,
-// so it does nothing in a node process that was not started as one of those binaries.
+// so in a node process that was not started as one of those binaries it does nothing,
+// except crash the CLI where FAKE_CRASH says to.
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -72,6 +73,17 @@ function main(args) {
   } else {
     throw new Error(`unexpected command: ${command}`);
   }
+}
+
+// FAKE_CRASH={path,text}: the CLI dies as it is about to write `text` to a file ending in `path`.
+if (process.env.FAKE_CRASH) {
+  const crash = JSON.parse(process.env.FAKE_CRASH);
+  const write = fs.writeFileSync;
+  fs.writeFileSync = (file, data, ...options) => {
+    const target = String(file).split(path.sep).join('/');
+    if (target.endsWith(crash.path) && String(data).includes(crash.text)) process.exit(137);
+    return write(file, data, ...options);
+  };
 }
 
 const [first, ...rest] = process.argv.slice(1);

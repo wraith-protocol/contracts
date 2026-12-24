@@ -182,7 +182,8 @@ contract's instance from the RPC. It changes nothing.
 `stellar/.deploy/stellar-<network>.journal.json` (git-ignored). The journal is
 written before the first transaction and after every step. It holds the network
 passphrase, the source commit, the deployer, each contract's wasm hash, a random
-per-run deploy salt, and each contract ID once it is verified.
+per-run deploy salt, each contract ID once it is verified, and the complete
+deployment record just before it is written.
 
 The salt fixes each contract's ID before it is deployed, so a contract created
 just before a crash is found again rather than deployed twice, and a contract
@@ -195,6 +196,9 @@ If a journal exists, `deploy.sh` refuses to start until you choose:
   checks each journaled contract on chain: it must exist, run the journaled wasm
   and sit at the ID this deployer creates with the run's salt. If anything
   differs, it stops without submitting, recording or editing the journal.
+  The record on disk must also be, byte for byte, the one in the journal. A
+  change to any field stops the resume, even if the manifest was rebuilt from it;
+  restore the file from `record.content` in the journal.
   Recording rewrites tracked files (`deployments/manifest.json`, the README table,
   `stellar/contract-ids.json`), so a run that stopped after recording leaves the
   tree modified. Those files do not block a resume while they are exactly what the

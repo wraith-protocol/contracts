@@ -41,8 +41,9 @@ class FakeChain {
   commit = COMMIT;
   deploys: string[] = [];
   inits: string[] = [];
-  records: Journal[] = [];
-  recordOnDisk = false;
+  /** The contracts of each record written. */
+  records: Journal['contracts'][] = [];
+  recordOnDisk: string | null = null;
   /** Contracts whose instance the RPC does not return (lagging or wrong node). */
   hidden = new Set<string>();
 
@@ -82,11 +83,12 @@ class FakeChain {
       wasmHash: (p) => sha256Hex(fs.readFileSync(p)),
       randomSalt: () =>
         Buffer.from(sha256(new TextEncoder().encode(String(Math.random())))).toString('hex'),
-      writeRecord: async (journal) => {
-        this.records.push(structuredClone(journal));
-        this.recordOnDisk = true;
+      composeRecord: async (journal) => JSON.stringify(journal.contracts),
+      writeRecord: (_, content) => {
+        this.records.push(JSON.parse(content));
+        this.recordOnDisk = content;
       },
-      recordExists: () => this.recordOnDisk,
+      readRecord: () => this.recordOnDisk,
       now: () => '2026-12-21T10:00:00.000Z',
       log: (line) => logs.push(line),
       ...overrides,
@@ -133,15 +135,10 @@ function expectCompleteRun() {
   expect(chain.deploys).toHaveLength(4);
   expect(chain.inits).toHaveLength(1);
   const recorded = chain.records.at(-1)!;
-  expect(recorded.contracts.map((c) => c.contractId).sort()).toEqual(
-    [...chain.contracts.keys()].sort(),
-  );
-  for (const c of recorded.contracts)
-    expect(chain.contracts.get(c.contractId!)!.wasmHash).toBe(c.wasmHash);
-  const sender = chain.contracts.get(recorded.contracts[2].contractId!)!;
-  expect(storedUnderVariant(sender, 'Announcer')).toEqual(
-    address(recorded.contracts[0].contractId!),
-  );
+  expect(recorded.map((c) => c.contractId).sort()).toEqual([...chain.contracts.keys()].sort());
+  for (const c of recorded) expect(chain.contracts.get(c.contractId!)!.wasmHash).toBe(c.wasmHash);
+  const sender = chain.contracts.get(recorded[2].contractId!)!;
+  expect(storedUnderVariant(sender, 'Announcer')).toEqual(address(recorded[0].contractId!));
   expect(fs.existsSync(opts.journalPath)).toBe(false);
   expect(journalFiles().some((f) => f.includes('.complete-'))).toBe(true);
 }
@@ -149,6 +146,7 @@ function expectCompleteRun() {
 const STEPS = [
   'journal-created',
   ...STELLAR_CONTRACTS.flatMap((n) => [`deployed:${n}`, `journaled:${n}`]),
+  'journaled:record-content',
   'recorded',
   'journaled:record',
   'initialized',
@@ -165,7 +163,7 @@ describe('fresh run', () => {
   });
 
   it('refuses to deploy over an existing record unless forced', async () => {
-    chain.recordOnDisk = true;
+    chain.recordOnDisk = 'an older record';
     await expect(deployStellar(opts, chain.deps())).rejects.toThrow(/already exists; pass --force/);
     expect(chain.deploys).toHaveLength(0);
     await deployStellar({ ...opts, force: true }, chain.deps());
@@ -293,6 +291,54 @@ describe('resume fails closed', () => {
     );
     expect(chain.records).toHaveLength(records);
     expect(chain.inits).toHaveLength(0);
+  });
+
+  it.each(['recorded', 'journaled:record', 'initialized'])(
+    'when the record changed after a stop at %s',
+    async (at) => {
+      await expect(deployStellar(opts, chain.deps(crashAt(at)))).rejects.toThrow();
+      const inits = chain.inits.length;
+      const written = chain.recordOnDisk!;
+      for (const [onDisk, message] of [
+        [`${written} `, /is not the record this run wrote/],
+        ...(at === 'recorded' ? [] : ([[null, /stellar-testnet\.json is missing/]] as const)),
+      ] as const) {
+        chain.recordOnDisk = onDisk;
+        await expect(deployStellar({ ...opts, resume: true }, chain.deps())).rejects.toThrow(
+          message,
+        );
+      }
+      expect(chain.records).toHaveLength(1);
+      expect(chain.inits).toHaveLength(inits);
+
+      chain.recordOnDisk = written;
+      await deployStellar({ ...opts, resume: true }, chain.deps());
+      expectCompleteRun();
+    },
+  );
+
+  it('when the record being replaced changed before the run wrote over it', async () => {
+    chain.recordOnDisk = 'an older record';
+    await expect(
+      deployStellar({ ...opts, force: true }, chain.deps(crashAt('journaled:record-content'))),
+    ).rejects.toThrow();
+    chain.recordOnDisk = 'someone else edited it';
+    await expect(deployStellar({ ...opts, resume: true }, chain.deps())).rejects.toThrow(
+      /is not the record this run wrote/,
+    );
+    expect(chain.records).toHaveLength(0);
+    chain.recordOnDisk = 'an older record';
+    await deployStellar({ ...opts, resume: true }, chain.deps());
+    expectCompleteRun();
+  });
+
+  it('rejects a journal that says recorded without the record', async () => {
+    await expect(deployStellar(opts, chain.deps(crashAt('journaled:record')))).rejects.toThrow();
+    const j = { ...readJournal(opts.journalPath), record: null };
+    fs.writeFileSync(opts.journalPath, JSON.stringify(j));
+    await expect(deployStellar({ ...opts, resume: true }, chain.deps())).rejects.toThrow(
+      /recorded, but the record is missing/,
+    );
   });
 
   it('rejects a corrupted journal', async () => {

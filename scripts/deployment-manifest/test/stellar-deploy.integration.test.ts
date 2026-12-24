@@ -59,8 +59,8 @@ let journalPath: string;
 let ledgerPath: string;
 let server: http.Server;
 let rpc: string;
-/** Runs while the CLI is between verifying the contracts and finishing record(). */
-let onRecording: (() => void) | undefined;
+/** Where the CLI dies: about to write `text` to a file ending in `path`. */
+let crash: { path: string; text: string } | undefined;
 
 const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
 const ledger = (): Ledger => JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
@@ -95,17 +95,13 @@ function instanceEntry(id: string): string | null {
 }
 
 function rpcResult(method: string, params: { keys: string[] }): unknown {
-  if (method === 'getNetwork') {
-    // record() asks for the network again once a contract exists.
-    if (Object.keys(ledger().contracts).length === 4) onRecording?.();
-    return { passphrase: 'Test SDF Network ; September 2015' };
-  }
+  if (method === 'getNetwork') return { passphrase: 'Test SDF Network ; September 2015' };
   const id = encodeStrkey(base64.decode(params.keys[0]).subarray(8, 40), STRKEY_CONTRACT);
   const xdr = instanceEntry(id);
   return { entries: xdr ? [{ xdr, lastModifiedLedgerSeq: 1234 }] : [] };
 }
 
-async function deploy(...flags: string[]) {
+async function cli(...command: string[]) {
   const env: NodeJS.ProcessEnv = { ...process.env };
   const pathKey = Object.keys(env).find((k) => k.toUpperCase() === 'PATH')!;
   env[pathKey] = `${path.join(tmp, 'bin')}${path.delimiter}${env[pathKey]}`;
@@ -113,15 +109,13 @@ async function deploy(...flags: string[]) {
     WRAITH_REPO_ROOT: root,
     FAKE_LEDGER: ledgerPath,
     STELLAR_CLI: process.execPath,
+    ...(crash ? { FAKE_CRASH: JSON.stringify(crash) } : {}),
     NODE_OPTIONS: `--require "${fake.replace(/\\/g, '/')}"`,
   });
   const args = [
     path.join(pkgDir, 'node_modules', 'tsx', 'dist', 'cli.mjs'),
     path.join(pkgDir, 'src', 'cli.ts'),
-    'deploy-stellar',
-    ...['--network', 'testnet', '--identity', 'deployer', '--rpc', rpc],
-    ...STELLAR_CONTRACTS.flatMap((n) => ['--wasm', `${n}=${path.join(tmp, `${n}.wasm`)}`]),
-    ...flags,
+    ...command,
   ];
   try {
     const { stdout, stderr } = await run(process.execPath, args, { env });
@@ -132,12 +126,20 @@ async function deploy(...flags: string[]) {
   }
 }
 
+const deploy = (...flags: string[]) =>
+  cli(
+    'deploy-stellar',
+    ...['--network', 'testnet', '--identity', 'deployer', '--rpc', rpc],
+    ...STELLAR_CONTRACTS.flatMap((n) => ['--wasm', `${n}=${path.join(tmp, `${n}.wasm`)}`]),
+    ...flags,
+  );
+
 beforeEach(async () => {
   tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wraith-deploy-int-')));
   root = path.join(tmp, 'repo');
   journalPath = file('stellar/.deploy/stellar-testnet.journal.json');
   ledgerPath = path.join(tmp, 'ledger.json');
-  onRecording = undefined;
+  crash = undefined;
   for (const rel of FIXTURE_PATHS) {
     fs.cpSync(path.join(repoRoot, rel), file(rel), { recursive: true });
   }
@@ -188,14 +190,16 @@ afterEach(async () => {
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-/** The process dies after record() succeeded, before the journal says so. */
-async function crashAtRecorded(...flags: string[]) {
-  const blocker = `${journalPath}.tmp`;
-  onRecording = () => fs.mkdirSync(blocker, { recursive: true });
+async function crashBeforeWriting(at: typeof crash, ...flags: string[]) {
+  crash = at;
   const { code, output } = await deploy(...flags);
-  onRecording = undefined;
-  fs.rmSync(blocker, { recursive: true });
-  expect(code, output).not.toBe(0);
+  crash = undefined;
+  expect(code, output).toBe(137);
+}
+
+/** The process dies after writing the record, before the journal says so. */
+async function crashAtRecorded(...flags: string[]) {
+  await crashBeforeWriting({ path: '.journal.json.tmp', text: '"recorded": true' }, ...flags);
   expect(readJournal(journalPath).recorded).toBe(false);
   expect(fs.existsSync(file(RECORD))).toBe(true);
   expect(modified()).toContain(MANIFEST);
@@ -236,7 +240,24 @@ describe('resume across the record boundary, with real git state', { timeout: 12
     expectCompleted(await deploy('--resume'));
   });
 
-  it('resumes when the run is replacing a record that was already committed', async () => {
+  it('resumes a crash between journaling the record content and writing it', async () => {
+    await crashBeforeWriting({ path: RECORD, text: '' });
+    const { record, recorded } = readJournal(journalPath);
+    expect(recorded).toBe(false);
+    expect(fs.existsSync(file(RECORD))).toBe(false);
+    expectCompleted(await deploy('--resume'));
+    expect(read(RECORD)).toBe(record!.content);
+  });
+
+  it('resumes a crash between writing the record and rebuilding its consumers', async () => {
+    await crashBeforeWriting({ path: MANIFEST, text: '' });
+    expect(fs.existsSync(file(RECORD))).toBe(true);
+    expect(modified()).toEqual([]);
+    expectCompleted(await deploy('--resume'));
+  });
+
+  /** Commit an older record at the path this run writes. */
+  function commitOldRecord() {
     const old = { ...JSON.parse(read('deployments/solana/solana-devnet.json')) };
     const [contract] = old.contracts;
     delete contract.solana;
@@ -253,7 +274,10 @@ describe('resume across the record boundary, with real git state', { timeout: 12
     fs.writeFileSync(file(RECORD), `${JSON.stringify(old, null, 2)}\n`);
     git('add', '-A');
     git('commit', '-qm', 'old record');
+  }
 
+  it('resumes when the run is replacing a record that was already committed', async () => {
+    commitOldRecord();
     await crashAtRecorded('--force');
     expect(modified()).toContain(RECORD);
     expectCompleted(await deploy('--resume'));
@@ -286,6 +310,73 @@ describe('resume across the record boundary, with real git state', { timeout: 12
     expect(fs.readFileSync(journalPath, 'utf8')).toBe(journal);
     expect(ledger()).toMatchObject({ deploys: 4, inits: 0 });
     expectCompleted(await deploy('--resume'));
+  });
+
+  type Mutate = (record: any) => void;
+  const rpcUrl: Mutate = (r) => (r.rpcUrl = 'https://rpc.example.com');
+  const height: Mutate = (r) => (r.contracts[1].deployment.height = 1);
+  const txHash: Mutate = (r) => (r.contracts[0].deployment.txHash = 'ab'.repeat(32));
+  const version: Mutate = (r) => (r.contracts[2].version = '9.9.9');
+  const reordered: Mutate = (r) => r.contracts.reverse();
+
+  /** Every resume is refused while the record differs, whether or not its consumers match it. */
+  async function expectMutationRefused(mutate: Mutate, ...flags: string[]) {
+    const journal = fs.readFileSync(journalPath, 'utf8');
+    const original = read(RECORD);
+    const record = JSON.parse(original);
+    mutate(record);
+    fs.writeFileSync(file(RECORD), `${JSON.stringify(record, null, 2)}\n`);
+
+    const expectRefused = async () => {
+      const { code, output } = await deploy('--resume', ...flags);
+      expect(output).toContain(`${RECORD} is not the record this run wrote`);
+      expect(code).toBe(1);
+    };
+    await expectRefused();
+    const built = await cli('build');
+    expect(built.code, built.output).toBe(0);
+    expect(JSON.parse(read(MANIFEST)).deployments).toContainEqual(record);
+    await expectRefused();
+    expect(ledger()).toMatchObject({ deploys: 4, inits: 0 });
+    expect(fs.readFileSync(journalPath, 'utf8')).toBe(journal);
+
+    fs.writeFileSync(file(RECORD), JSON.parse(journal).record.content);
+    expect(read(RECORD)).toBe(original);
+    expect((await cli('build')).code).toBe(0);
+    expectCompleted(await deploy('--resume', ...flags));
+    expect(read(RECORD)).toBe(original);
+  }
+
+  it.each([
+    ['rpcUrl', rpcUrl],
+    ['deployment height', height],
+    ['transaction hash', txHash],
+    ['version', version],
+    ['contract order', reordered],
+  ])('refuses a journaled record whose %s changed', async (_, mutate) => {
+    await crashAtJournaledRecord();
+    await expectMutationRefused(mutate);
+  });
+
+  it('refuses a changed record the journal does not yet call written', async () => {
+    await crashAtRecorded();
+    await expectMutationRefused(rpcUrl);
+  });
+
+  it('refuses a changed record that replaced a committed one', async () => {
+    commitOldRecord();
+    await crashAtRecorded('--force');
+    expect(modified()).toContain(RECORD);
+    await expectMutationRefused(height);
+  });
+
+  it('refuses when the journaled record was deleted', async () => {
+    await crashAtJournaledRecord();
+    fs.rmSync(file(RECORD));
+    const { code, output } = await deploy('--resume');
+    expect(output).toContain(`${RECORD} is missing`);
+    expect(code).toBe(1);
+    expect(ledger().inits).toBe(0);
   });
 
   it('excuses nothing before the run has written its record', async () => {

@@ -21,6 +21,13 @@ export interface JournalContract {
   contractId: string | null;
 }
 
+export interface JournalRecord {
+  /** The complete file this run writes: the only record a resume accepts as its own. */
+  content: string;
+  /** What it replaces, or null if there was no record. */
+  replaces: string | null;
+}
+
 /**
  * The run journal: written before anything is submitted and after every step, so
  * an interrupted run can be resumed without deploying twice or mixing runs.
@@ -36,6 +43,8 @@ export interface Journal {
   deployer: string;
   startedAt: string;
   contracts: JournalContract[];
+  /** The canonical record, journaled before it is written; null until every contract verifies. */
+  record: JournalRecord | null;
   recorded: boolean;
   initialized: boolean;
 }
@@ -57,9 +66,12 @@ export interface StellarDeployDeps {
   sourceCommit(run?: Journal): Promise<string>;
   wasmHash(wasmPath: string): string;
   randomSalt(): string;
-  /** Write the canonical deployments/ record for these contracts. */
-  writeRecord(journal: Journal): Promise<void>;
-  recordExists(recordNetwork: string): boolean;
+  /** The complete canonical record for these contracts, read from the chain. Writes nothing. */
+  composeRecord(journal: Journal): Promise<string>;
+  /** Write that record and everything generated from it. */
+  writeRecord(recordNetwork: string, content: string): void;
+  /** The record on disk, or null if there is none. */
+  readRecord(recordNetwork: string): string | null;
   now(): string;
   log(line: string): void;
   /** Called after each step; tests throw here to simulate a crash. */
@@ -104,6 +116,8 @@ export function readJournal(file: string): Journal {
     if (!SALT.test(c.salt ?? '')) problems.push(`${c.name}: salt is not 32 hex bytes`);
     if (!/^0x[0-9a-f]{64}$/.test(c.wasmHash ?? '')) problems.push(`${c.name}: bad wasmHash`);
   }
+  if (j.record && typeof j.record.content !== 'string') problems.push('record has no content');
+  if (j.recorded && !j.record) problems.push('recorded, but the record is missing');
   if (problems.length)
     throw new Error(`${file} is not a valid run journal: ${problems.join('; ')}`);
   return j;
@@ -118,7 +132,22 @@ function writeJournal(file: string, journal: Journal): void {
 
 const stamp = (iso: string) => iso.replace(/[:.]/g, '-');
 
-/** Fails unless the resumed run is the same network, commit, deployer and artifacts. */
+/**
+ * Null while the record on disk is, in full, the one this run journaled (or, if
+ * the run had not got to writing it, the one it replaces), else why not.
+ */
+function recordProblem(journal: Journal, deps: StellarDeployDeps): string | null {
+  if (!journal.record) return null;
+  const { content, replaces } = journal.record;
+  const onDisk = deps.readRecord(journal.recordNetwork);
+  if (onDisk === content || (!journal.recorded && onDisk === replaces)) return null;
+  return (
+    `deployments/stellar/${journal.recordNetwork}.json ${onDisk === null ? 'is missing' : 'is not the record this run wrote'}; ` +
+    'restore it from "record.content" in the journal'
+  );
+}
+
+/** Fails unless the resumed run is the same network, commit, deployer, artifacts and record. */
 async function verifyContext(
   journal: Journal,
   opts: StellarDeployOptions,
@@ -134,6 +163,8 @@ async function verifyContext(
       `RPC is network "${passphrase}", the journal is for "${journal.networkPassphrase}"`,
     );
   }
+  const record = recordProblem(journal, deps);
+  if (record) throw new Error(`cannot resume ${opts.journalPath}:\n  ${record}`);
   const commit = await deps.sourceCommit(journal);
   if (commit !== journal.sourceCommit) {
     problems.push(`HEAD is ${commit}, the run started from ${journal.sourceCommit}`);
@@ -289,7 +320,7 @@ export async function deployStellar(
   } else {
     if (opts.resume) throw new Error(`nothing to resume: no journal at ${opts.journalPath}`);
     const recordNetwork = recordNetworkOf(opts.network);
-    if (deps.recordExists(recordNetwork) && !opts.force) {
+    if (deps.readRecord(recordNetwork) !== null && !opts.force) {
       throw new Error(
         `deployments/stellar/${recordNetwork}.json already exists; pass --force to deploy a new set over it`,
       );
@@ -315,6 +346,7 @@ export async function deployStellar(
       deployer: await deps.deployerAddress(),
       startedAt: deps.now(),
       contracts,
+      record: null,
       recorded: false,
       initialized: false,
     };
@@ -377,7 +409,13 @@ export async function deployStellar(
 
   if (!journal.recorded) {
     // Before init: the recorder reads each deployment ledger from the instance entry.
-    await deps.writeRecord(journal);
+    if (!journal.record) {
+      const content = await deps.composeRecord(journal);
+      journal.record = { content, replaces: deps.readRecord(journal.recordNetwork) };
+      save();
+      step('journaled:record-content');
+    }
+    deps.writeRecord(journal.recordNetwork, journal.record.content);
     step('recorded');
     journal.recorded = true;
     save();
