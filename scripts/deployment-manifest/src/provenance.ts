@@ -8,6 +8,7 @@ import { REPO_ROOT } from './paths.js';
 import { recordCkbScript, type CkbTarget } from './record/ckb.js';
 import { jsonRpc } from './record/rpc.js';
 import { normalizeProgramElf, readProgramAccount, type ProgramAccount } from './record/solana.js';
+import { stellarInstance, wasmHashFromInstanceEntry } from './record/stellar.js';
 import { programDataAddress } from './solana-address.js';
 
 /* -------------------------------------------------------------------------- */
@@ -182,29 +183,143 @@ export const evmBuilder: Builder = {
   },
 };
 
-/** Soroban: the optimized wasm, built exactly as stellar/deploy.sh builds it. */
-export const stellarBuilder: Builder = {
-  prepare(dir) {
-    // The whole workspace, as deploy.sh does: building one crate alone can unify
-    // dependency features differently and produce a different wasm.
-    run(
-      'cargo',
-      ['build', '--target', 'wasm32-unknown-unknown', '--release', '--locked'],
-      path.join(dir, 'stellar'),
-    );
-  },
-  collect(dir, name) {
-    if (!SAFE_NAME.test(name)) throw new Error(`unsafe contract name "${name}"`);
-    const stellar = path.join(dir, 'stellar');
-    const file = `${name.replace(/-/g, '_')}.wasm`;
-    const raw = path.join(stellar, 'target', 'wasm32-unknown-unknown', 'release', file);
-    const optimizedDir = path.join(stellar, 'target', 'optimized');
-    fs.mkdirSync(optimizedDir, { recursive: true });
-    const out = path.join(optimizedDir, file);
-    run('stellar', ['contract', 'optimize', '--wasm', raw, '--wasm-out', out], stellar);
-    return { bytes: fs.readFileSync(out) };
-  },
-};
+const defaultExec: (
+  cmd: string,
+  args: string[],
+  opts: { cwd: string; env: NodeJS.ProcessEnv },
+) => string = (cmd, args, { cwd, env }) =>
+  execFileSync(cmd, args, {
+    cwd,
+    env,
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+
+/** stellar/build-recipe.json: the toolchain a Stellar build at that commit is reproduced with. */
+export interface StellarRecipe {
+  /** Exact rustc version (x.y.z) used to compile the Soroban workspace. */
+  rustToolchain: string;
+  /** Exact stellar-cli version (x.y.z) used for `stellar contract optimize`. */
+  stellarCli: string;
+  /** Cargo target triple (e.g. wasm32-unknown-unknown or wasm32v1-none). */
+  target: string;
+  /** Path the checkout and CARGO_HOME are remapped under, so WASMs do not embed host paths. */
+  remapPathPrefix: string;
+  /** Workspace packages built into Soroban WASMs. */
+  packages: string[];
+}
+
+export const STELLAR_RECIPE = path.join('stellar', 'build-recipe.json');
+
+export function readStellarRecipe(dir: string): StellarRecipe {
+  const file = path.join(dir, STELLAR_RECIPE);
+  if (!fs.existsSync(file)) throw new Error(`${STELLAR_RECIPE} is missing at this commit`);
+  const recipe = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<StellarRecipe>;
+  const problems: string[] = [];
+  if (!/^\d+\.\d+\.\d+$/.test(recipe.rustToolchain ?? '')) {
+    problems.push('rustToolchain must be x.y.z');
+  }
+  if (!/^\d+\.\d+\.\d+$/.test(recipe.stellarCli ?? '')) {
+    problems.push('stellarCli must be x.y.z');
+  }
+  if (!/^wasm32[a-z0-9_-]*$/.test(recipe.target ?? '')) {
+    problems.push('target must be a wasm32 target triple');
+  }
+  if (!/^\/[A-Za-z0-9_/.-]*$/.test(recipe.remapPathPrefix ?? '')) {
+    problems.push('remapPathPrefix must be an absolute POSIX path');
+  }
+  if (
+    !Array.isArray(recipe.packages) ||
+    recipe.packages.length === 0 ||
+    !recipe.packages.every((p) => typeof p === 'string' && SAFE_NAME.test(p))
+  ) {
+    problems.push('packages must be a non-empty list of valid package names');
+  }
+  if (problems.length) throw new Error(`${STELLAR_RECIPE}: ${problems.join('; ')}`);
+  return recipe as StellarRecipe;
+}
+
+export interface StellarBuilderDeps {
+  /** Run a command and return its stdout. */
+  exec?: (cmd: string, args: string[], opts: { cwd: string; env: NodeJS.ProcessEnv }) => string;
+  /** Fetch the on-chain contract instance entry for the live identity check. */
+  fetchInstance?: typeof stellarInstance;
+  cargoHome?: string;
+}
+
+/**
+ * Soroban: `cargo build --target <target> --release --locked` with remapped paths,
+ * followed by `stellar contract optimize`, pinned by stellar/build-recipe.json.
+ */
+export function makeStellarBuilder(deps: StellarBuilderDeps = {}): Builder {
+  const exec = deps.exec ?? defaultExec;
+  const fetchInstance = deps.fetchInstance ?? stellarInstance;
+  const cargoHome = deps.cargoHome ?? process.env.CARGO_HOME ?? path.join(os.homedir(), '.cargo');
+
+  return {
+    prepare(dir) {
+      const recipe = readStellarRecipe(dir);
+      const stellar = path.join(dir, 'stellar');
+
+      const rustcOut = exec('rustc', ['--version'], { cwd: stellar, env: process.env });
+      const rustcVer = /^rustc\s+(\d+\.\d+\.\d+)/.exec(rustcOut)?.[1];
+      if (rustcVer !== recipe.rustToolchain) {
+        throw new Error(
+          `toolchain mismatch: ${STELLAR_RECIPE} pins rustc ${recipe.rustToolchain}, installed rustc is ${rustcVer ?? 'unknown'}`,
+        );
+      }
+
+      const cliOut = exec('stellar', ['--version'], { cwd: stellar, env: process.env });
+      const cliVer = /^stellar\s+(\d+\.\d+\.\d+)/.exec(cliOut)?.[1];
+      if (cliVer !== recipe.stellarCli) {
+        throw new Error(
+          `toolchain mismatch: ${STELLAR_RECIPE} pins stellar ${recipe.stellarCli}, installed stellar is ${cliVer ?? 'unknown'}`,
+        );
+      }
+
+      const remap = [
+        `--remap-path-prefix=${dir}=${recipe.remapPathPrefix}`,
+        `--remap-path-prefix=${cargoHome}=${recipe.remapPathPrefix}/.cargo`,
+      ].join(' ');
+      const rustflags = [process.env.RUSTFLAGS, remap].filter(Boolean).join(' ');
+
+      exec(
+        'cargo',
+        ['build', '--target', recipe.target, '--release', '--locked'],
+        { cwd: stellar, env: { ...process.env, RUSTFLAGS: rustflags } },
+      );
+    },
+    collect(dir, name) {
+      if (!SAFE_NAME.test(name)) throw new Error(`unsafe contract name "${name}"`);
+      const recipe = readStellarRecipe(dir);
+      const stellar = path.join(dir, 'stellar');
+      const file = `${name.replace(/-/g, '_')}.wasm`;
+      const raw = path.join(stellar, 'target', recipe.target, 'release', file);
+      const optimizedDir = path.join(stellar, 'target', 'optimized');
+      fs.mkdirSync(optimizedDir, { recursive: true });
+      const out = path.join(optimizedDir, file);
+      exec('stellar', ['contract', 'optimize', '--wasm', raw, '--wasm-out', out], {
+        cwd: stellar,
+        env: process.env,
+      });
+      return { bytes: fs.readFileSync(out) };
+    },
+    async checkIdentity(contract, built, rpcUrl) {
+      if (!rpcUrl) return null;
+      const entry = await fetchInstance(rpcUrl, contract.id);
+      if (!entry) return `no on-chain instance entry for ${contract.id}`;
+      const onChainHash = wasmHashFromInstanceEntry(entry.xdr);
+      const builtHash = sha256Hex(built.bytes);
+      if (onChainHash !== builtHash) {
+        return `on-chain wasm hash ${onChainHash} differs from locally built ${builtHash}`;
+      }
+      return null;
+    },
+  };
+}
+
+export const stellarBuilder: Builder = makeStellarBuilder();
 
 /** solana/build-recipe.json: the toolchain a Solana build at that commit is reproduced with. */
 export interface SolanaRecipe {
@@ -239,15 +354,6 @@ export interface SolanaBuilderDeps {
   fetchProgram?: (rpcUrl: string, programId: string) => Promise<ProgramAccount>;
   cargoHome?: string;
 }
-
-const defaultExec: Required<SolanaBuilderDeps>['exec'] = (cmd, args, { cwd, env }) =>
-  execFileSync(cmd, args, {
-    cwd,
-    env,
-    encoding: 'utf8',
-    maxBuffer: 64 * 1024 * 1024,
-    stdio: ['ignore', 'pipe', 'inherit'],
-  });
 
 /**
  * Solana: `cargo build-sbf` over the whole workspace with the toolchain pinned in

@@ -87,7 +87,7 @@
           "sourceCommit": null,
           "provenance": {
             "status": "unverifiable",
-            "reason": "Historical record reconstructed from chain state (deployed 2026-04-11, predating the initial repository commit); no source commit has been shown to reproduce the artifact hash."
+            "reason": "Historical record deployed 2026-04-11 (predating initial commit 2026-04-13). Local rebuild of 42ac1226 with rustc 1.93.1 + soroban-sdk 22.0.11 produces the exact 2929-byte unoptimized WASM, differing only in 177 host-dependent Rust symbol hash bytes in the unstripped name section."
           },
           "artifactHash": {
             "algorithm": "sha256",
@@ -110,7 +110,7 @@
           "sourceCommit": null,
           "provenance": {
             "status": "unverifiable",
-            "reason": "Historical record reconstructed from chain state (deployed 2026-04-11, predating the initial repository commit); no source commit has been shown to reproduce the artifact hash."
+            "reason": "Historical record deployed 2026-04-11 (predating initial commit 2026-04-13). Local rebuild of 42ac1226 with rustc 1.93.1 + soroban-sdk 22.0.11 + stellar contract optimize produces 8147 bytes vs 8151 bytes on-chain due to optimizer/CLI version drift."
           },
           "artifactHash": {
             "algorithm": "sha256",

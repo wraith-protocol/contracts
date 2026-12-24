@@ -1,0 +1,8 @@
+{
+  "$comment": "Reproducible build of the Stellar Soroban contracts, read by scripts/deployment-manifest (verify-source, attest). Keep rustToolchain and stellarCli in step with .github/workflows/ci.yml; bump either only through SUPPLY_CHAIN.md.",
+  "rustToolchain": "1.98.1",
+  "stellarCli": "26.1.0",
+  "target": "wasm32-unknown-unknown",
+  "remapPathPrefix": "/build",
+  "packages": ["stealth-announcer", "stealth-registry", "stealth-sender", "wraith-names"]
+}
