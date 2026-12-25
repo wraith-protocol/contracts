@@ -122,11 +122,31 @@ describe('metrics indexer deterministic crash/replay soak', () => {
       }
     }
 
+    // Simulate a process restart after the final page was durably committed.
+    // The restarted indexer receives the previously committed page again, followed
+    // by one fresh event. This exercises createIndexer -> planPage deduplication,
+    // rather than testing planPage with an unrelated empty state.
+    const replayFreshEvent = metricEvent(pageCount * 4 + 1, 1, 7);
+    const replayClient = {
+      async getEvents() {
+        return {
+          latestLedger: pageCount * 4 + 1,
+          cursor: `p${pageCount}-overlap-replay`,
+          events: [...pages.at(-1), replayFreshEvent],
+        };
+      },
+    };
+    const restartedIndexer = makeIndexer(baseStore, replayClient);
+    await restartedIndexer.processEvents();
+    const replayCount = restartedIndexer.cursorProgress().stealthRegistry?.duplicatesSkipped ?? 0;
+
     const finalDoc = baseStore.load();
     const persistedTotal = finalDoc.series.find((entry) => entry.metric === 'register_count')?.value ?? 0;
-    assert.equal(persistedTotal, expectedTotal, `seed=${seed}; generated pages=${pageCount}`);
-    assert.equal(finalDoc.contracts[ADDRESS].cursor, `p${pageCount}`);
-    assert.equal(finalDoc.contracts[ADDRESS].lastEventId, expectedLastEventId);
+    assert.equal(persistedTotal, expectedTotal + replayFreshEvent.value[0], `seed=${seed}; generated pages=${pageCount}`);
+    assert.equal(finalDoc.contracts[ADDRESS].cursor, `p${pageCount}-overlap-replay`);
+    assert.equal(finalDoc.contracts[ADDRESS].scannedLedger, pageCount * 4 + 1);
+    assert.equal(finalDoc.contracts[ADDRESS].lastEventId, replayFreshEvent.id);
+    assert.equal(replayCount, pages.at(-1).length, 'every event from the committed page must be deduplicated');
     assert.ok(beforeWriteCrashes > 0);
     assert.ok(afterWriteCrashes > 0);
 
@@ -135,10 +155,14 @@ describe('metrics indexer deterministic crash/replay soak', () => {
       seed,
       pages: pageCount,
       generatedEvents,
-      expectedMetricTotal: expectedTotal,
+      expectedMetricTotal: expectedTotal + replayFreshEvent.value[0],
       persistedMetricTotal: persistedTotal,
       crashesBeforeWrite: beforeWriteCrashes,
       crashesAfterWrite: afterWriteCrashes,
+      replayCount,
+      replayedPageEvents: pages.at(-1).length,
+      freshEventsAcceptedDuringReplay: 1,
+      replayWatermark: finalDoc.contracts[ADDRESS].scannedLedger,
       result: 'pass',
       replay: `SOAK_SEED=${seed} SOAK_PAGES=${pageCount} node --test crash-replay-soak.test.js`,
     };
