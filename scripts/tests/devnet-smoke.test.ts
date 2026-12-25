@@ -1,0 +1,155 @@
+import { describe, it, expect, vi } from 'vitest';
+import {
+  readManifest,
+  computeProgramHash,
+  checkProgram,
+  main,
+  UPGRADEABLE_LOADER,
+} from '../devnet-smoke.mjs';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+
+function writeTempManifest(content) {
+  const p = path.resolve(process.cwd(), 'scripts/tests/.tmp_manifest.json');
+  fs.writeFileSync(p, content);
+  return p;
+}
+
+describe('devnet-smoke.mjs', () => {
+  // ─── Entry point: main() sends HTTP POST JSON-RPC and passes all checks ──
+  it('should run main() with HTTP POST JSON-RPC requests and pass all checks', async () => {
+    const elf = Buffer.from([0x01, 0x02, 0x03]);
+    const elfBase64 = elf.toString('base64');
+    const elfHash = computeProgramHash(elfBase64);
+    const manifest = {
+      contracts: [
+        {
+          name: 'wraith_announcer',
+          id: 'programId111111111111111111111111111111',
+          artifactHash: { value: '0x' + elfHash },
+        },
+      ],
+    };
+    const manifestPath = writeTempManifest(JSON.stringify(manifest));
+
+    const programAcc = {
+      value: {
+        owner: UPGRADEABLE_LOADER,
+        executable: true,
+        data: {
+          parsed: {
+            info: {
+              programData: 'PD11111111111111111111111111111111',
+            },
+          },
+        },
+      },
+    };
+    const programDataAcc = {
+      value: {
+        owner: UPGRADEABLE_LOADER,
+        executable: true,
+        data: {
+          parsed: {
+            info: {
+              data: [elfBase64, null],
+            },
+          },
+        },
+      },
+    };
+
+    const fetchMock = vi.fn().mockImplementation(async (url, init) => {
+      // Assert HTTP method is POST per Solana RPC convention.
+      expect(init.method).toBe('POST');
+      const body = JSON.parse(init.body);
+      // Assert JSON-RPC method is present in the body.
+      expect(body.method).toMatch(/getAccountInfo|getSignaturesForAddress/);
+      if (body.method === 'getAccountInfo') {
+        return programAcc;
+      }
+      return programDataAcc;
+    });
+
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await main(manifestPath);
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(fetchMock).toHaveBeenCalled();
+  });
+
+  // ─── checkProgram: hash mismatch ──
+  it('should throw DEPLOYED BYTECODE DOES NOT MATCH MANIFEST ARTIFACT HASH when hash differs', async () => {
+    const manifest = { contracts: [{ name: 'test', id: '111', artifactHash: { value: '00000000000000000000000000000000' } }] };
+    const manifestPath = writeTempManifest(JSON.stringify(manifest));
+
+    // first RPC (program account)
+    const fakes = [
+      {
+        value: {
+          owner: UPGRADEABLE_LOADER,
+          executable: true,
+          data: { parsed: { info: { programData: 'PD11111111111111111111111111111111' } } },
+        },
+      },
+      // second RPC (ProgramData account)
+      {
+        value: {
+          owner: UPGRADEABLE_LOADER,
+          executable: true,
+          data: { parsed: { info: { data: ['otherELFbytes', null] } } },
+        },
+      },
+    ];
+    let callIndex = 0;
+    const rpc = async (method) => {
+      const resp = fakes[callIndex++];
+      if (method === 'getSignaturesForAddress') return {};
+      return resp;
+    };
+    await expect(checkProgram({ name: 'test', id: '111', artifactHash: { value: '00000000000000000000000000000000' } }, rpc)).rejects.toThrow('DEPLOYED BYTECODE DOES NOT MATCH MANIFEST ARTIFACT HASH');
+  });
+
+  // ─── checkProgram: missing programData ──
+  it('should throw MISSING or empty programData when programData missing', async () => {
+    const manifest = { contracts: [{ name: 'test', id: '111', artifactHash: { value: '00000000000000000000000000000000' } }] };
+    const manifestPath = writeTempManifest(JSON.stringify(manifest));
+
+    const fakes = [
+      { value: { owner: UPGRADEABLE_LOADER, executable: true, data: {} as any } },
+      { value: { owner: UPGRADEABLE_LOADER, executable: true, data: {} as any } },
+    ];
+    let callIndex = 0;
+    const rpc = async (method) => {
+      const resp = fakes[callIndex++];
+      if (method === 'getSignaturesForAddress') return {};
+      return resp;
+    };
+    await expect(checkProgram({ name: 'test', id: '111', artifactHash: { value: '00000000000000000000000000000000' } }, rpc)).rejects.toThrow('MISSING or empty programData');
+  });
+
+  // ─── checkProgram: safe-query failure ──
+  it('should throw SAFE-READONLY QUERY failed with bounded diagnostics', async () => {
+    const manifest = { contracts: [{ name: 'test', id: '111', artifactHash: { value: '00000000000000000000000000000000' } }] };
+    const manifestPath = writeTempManifest(JSON.stringify(manifest));
+
+    const fakes = [
+      {
+        value: {
+          owner: UPGRADEABLE_LOADER,
+          executable: true,
+          data: { parsed: { info: { programData: 'PD11111111111111111111111111111111' } } },
+        },
+      },
+    ];
+    let callIndex = 0;
+    const rpc = async (method) => {
+      const resp = fakes[callIndex++];
+      if (method === 'getSignaturesForAddress') throw new Error('rate limited');
+      return resp;
+    };
+    await expect(checkProgram({ name: 'test', id: '111', artifactHash: { value: '00000000000000000000000000000000' } }, rpc)).rejects.toThrow('SAFE-READONLY QUERY (getSignaturesForAddress) failed: rate limited');
+  });
+});
