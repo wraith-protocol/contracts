@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { COMMIT_PATTERN } from './manifest.js';
-import { storedUnderVariant, type ContractInstance } from './stellar-xdr.js';
+import { COMMIT_PATTERN, type Deployment } from './manifest.js';
+import { storedUnderVariant, variantName, type ContractInstance } from './stellar-xdr.js';
 
 /** Deployed in this order; stealth-sender is initialized with stealth-announcer afterwards. */
 export const STELLAR_CONTRACTS = [
@@ -98,6 +98,9 @@ export type Action =
 
 export const recordNetworkOf = (network: string) => `stellar-${network}`;
 
+/** Everything stealth-sender's `init` stores when it is given no asset policy or fee recipient. */
+const INIT_KEYS = ['Announcer', 'Admin', 'FeeBasisPoints'];
+
 const SALT = /^[0-9a-f]{64}$/;
 
 export function readJournal(file: string): Journal {
@@ -107,6 +110,9 @@ export function readJournal(file: string): Journal {
   if (!COMMIT_PATTERN.test(j.sourceCommit ?? '')) problems.push('sourceCommit is not a full hash');
   for (const key of ['network', 'recordNetwork', 'networkPassphrase', 'deployer'] as const) {
     if (typeof j[key] !== 'string' || !j[key]) problems.push(`${key} is missing`);
+  }
+  if (j.recordNetwork !== recordNetworkOf(j.network)) {
+    problems.push(`recordNetwork is ${j.recordNetwork}, expected ${recordNetworkOf(j.network)}`);
   }
   const names = (j.contracts ?? []).map((c) => c.name);
   if (names.join() !== STELLAR_CONTRACTS.join()) {
@@ -132,6 +138,25 @@ function writeJournal(file: string, journal: Journal): void {
 
 const stamp = (iso: string) => iso.replace(/[:.]/g, '-');
 
+/** Null when `content` records this run's network, commit and exactly its contracts, else why not. */
+function contentProblem(journal: Journal, content: string): string | null {
+  const record = JSON.parse(content) as Deployment;
+  const matches =
+    record.networkId === journal.networkPassphrase &&
+    journal.contracts.every((c) => {
+      const recorded = record.contracts.filter((r) => r.name === c.name);
+      return (
+        recorded.length === 1 &&
+        recorded[0].id === c.contractId &&
+        recorded[0].sourceCommit === journal.sourceCommit &&
+        recorded[0].artifactHash.value === c.wasmHash
+      );
+    });
+  return matches
+    ? null
+    : 'the journaled record does not describe this run (network, commit, contract IDs and wasm)';
+}
+
 /**
  * Null while the record on disk is, in full, the one this run journaled (or, if
  * the run had not got to writing it, the one it replaces), else why not.
@@ -139,6 +164,8 @@ const stamp = (iso: string) => iso.replace(/[:.]/g, '-');
 function recordProblem(journal: Journal, deps: StellarDeployDeps): string | null {
   if (!journal.record) return null;
   const { content, replaces } = journal.record;
+  const wrong = contentProblem(journal, content);
+  if (wrong) return wrong;
   const onDisk = deps.readRecord(journal.recordNetwork);
   if (onDisk === content || (!journal.recorded && onDisk === replaces)) return null;
   return (
@@ -183,6 +210,8 @@ async function verifyContext(
     if (hash !== c.wasmHash) {
       problems.push(`${c.name}: wasm hashes to ${hash}, the run deployed ${c.wasmHash}`);
     }
+    // Deploy the file just hashed, not whatever is now at the path the run started with.
+    c.wasmPath = wasm;
   }
   if (problems.length) {
     throw new Error(`cannot resume ${opts.journalPath}:\n  ${problems.join('\n  ')}`);
@@ -235,7 +264,15 @@ async function contractActions(journal: Journal, deps: StellarDeployDeps): Promi
   return actions;
 }
 
-/** true when stealth-sender is initialized as this run initializes it, false when not yet. */
+/**
+ * true when stealth-sender is initialized as this run initializes it, false when
+ * not yet. Always read from the chain: a journal that says it is initialized makes
+ * a missing initialization an error, never a reason to skip the check.
+ *
+ * `init` takes no authorization, so anyone can call it first with this run's own
+ * announcer and admin plus a fee or policy of theirs. The storage must therefore
+ * hold what this run's init writes and nothing else.
+ */
 async function senderInitialized(
   journal: Journal,
   senderId: string,
@@ -245,22 +282,47 @@ async function senderInitialized(
   const instance = await deps.instance(senderId);
   if (!instance) throw new Error(`stealth-sender: no contract on chain at ${senderId}`);
   const announcer = storedUnderVariant(instance, 'Announcer');
-  if (!announcer) return false;
+  if (!announcer && !journal.initialized && !instance.storage.length) return false;
+  if (!announcer && journal.initialized) {
+    throw new Error(
+      `stealth-sender ${senderId} is not initialized on chain, but the journal says this run initialized it`,
+    );
+  }
   const admin = storedUnderVariant(instance, 'Admin');
+  const fee = storedUnderVariant(instance, 'FeeBasisPoints');
   const problems: string[] = [];
-  if (announcer.type !== 'address' || announcer.value !== announcerId) {
+  if (announcer?.type !== 'address' || announcer.value !== announcerId) {
     problems.push(`its announcer is ${JSON.stringify(announcer)}, expected ${announcerId}`);
   }
   if (admin?.type !== 'address' || admin.value !== journal.deployer) {
     problems.push(`its admin is ${JSON.stringify(admin)}, expected ${journal.deployer}`);
   }
+  if (fee?.type !== 'u32' || fee.value !== 0) {
+    problems.push(`its fee is ${JSON.stringify(fee)}, expected 0`);
+  }
+  for (const [key] of instance.storage) {
+    const name = variantName(key);
+    if (name === null || !INIT_KEYS.includes(name)) {
+      problems.push(`it holds ${name ?? JSON.stringify(key)}, which this run does not set`);
+    }
+  }
   if (!journal.recorded) problems.push('it was initialized before the run recorded it');
   if (problems.length) {
     throw new Error(
-      `stealth-sender ${senderId} was initialized by someone else: ${problems.join('; ')}`,
+      `stealth-sender ${senderId} is not initialized as this run initializes it: ${problems.join('; ')}`,
     );
   }
   return true;
+}
+
+/** Whether the record on disk is the one the journaled run wrote. Never blocks abandoning. */
+function leavesRecord(opts: StellarDeployOptions, deps: StellarDeployDeps): boolean {
+  try {
+    const { record, recordNetwork } = readJournal(opts.journalPath);
+    return record !== null && deps.readRecord(recordNetwork) === record.content;
+  } catch {
+    return false;
+  }
 }
 
 export function describe(action: Action, journal: Journal): string {
@@ -299,10 +361,17 @@ export async function deployStellar(
   if (opts.abandon) {
     if (!exists) throw new Error(`no unfinished run at ${opts.journalPath}`);
     const to = `${opts.journalPath.replace(/\.json$/, '')}.abandoned-${stamp(deps.now())}.json`;
+    const recordStays = leavesRecord(opts, deps);
     if (!opts.dryRun) fs.renameSync(opts.journalPath, to);
     deps.log(
       `${opts.dryRun ? 'would move' : 'moved'} ${opts.journalPath} to ${to}; nothing on chain was changed`,
     );
+    if (recordStays) {
+      deps.log(
+        `deployments/stellar/${recordNetworkOf(opts.network)}.json still describes this run; ` +
+          'before deploying again, restore or delete it and restore the files generated from it',
+      );
+    }
     return [];
   }
 
@@ -363,8 +432,7 @@ export async function deployStellar(
   const sender = idOf('stealth-sender');
   const announcer = idOf('stealth-announcer');
   const initDone =
-    journal.initialized ||
-    (sender && announcer ? await senderInitialized(journal, sender, announcer, deps) : false);
+    sender && announcer ? await senderInitialized(journal, sender, announcer, deps) : false;
   actions.push({ kind: 'record', done: journal.recorded }, { kind: 'init', done: initDone });
 
   deps.log(
@@ -411,6 +479,8 @@ export async function deployStellar(
     // Before init: the recorder reads each deployment ledger from the instance entry.
     if (!journal.record) {
       const content = await deps.composeRecord(journal);
+      const wrong = contentProblem(journal, content);
+      if (wrong) throw new Error(`not recording: ${wrong}`);
       journal.record = { content, replaces: deps.readRecord(journal.recordNetwork) };
       save();
       step('journaled:record-content');
@@ -420,18 +490,22 @@ export async function deployStellar(
     journal.recorded = true;
     save();
     step('journaled:record');
+  } else {
+    // The record is already this run's; rebuild what is generated from it, in case that was reverted.
+    deps.writeRecord(journal.recordNetwork, journal.record!.content);
   }
 
   const senderId = journal.contracts.find((c) => c.name === 'stealth-sender')!.contractId!;
   const announcerId = journal.contracts.find((c) => c.name === 'stealth-announcer')!.contractId!;
-  if (!journal.initialized) {
+  // Also when init is journaled: a run completes only on the admin and announcer now on chain.
+  if (!(await senderInitialized(journal, senderId, announcerId, deps))) {
+    await deps.init(senderId, announcerId, journal.deployer);
+    step('initialized');
     if (!(await senderInitialized(journal, senderId, announcerId, deps))) {
-      await deps.init(senderId, announcerId, journal.deployer);
-      step('initialized');
-      if (!(await senderInitialized(journal, senderId, announcerId, deps))) {
-        throw new Error(`stealth-sender ${senderId} is still not initialized after init`);
-      }
+      throw new Error(`stealth-sender ${senderId} is still not initialized after init`);
     }
+  }
+  if (!journal.initialized) {
     journal.initialized = true;
     save();
     step('journaled:init');

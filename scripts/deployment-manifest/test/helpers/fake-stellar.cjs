@@ -75,14 +75,22 @@ function main(args) {
   }
 }
 
-// FAKE_CRASH={path,text}: the CLI dies as it is about to write `text` to a file ending in `path`.
+// FAKE_CRASH={path,text}: the CLI dies as it is about to write `text` to a file ending in `path`,
+// or to rename that file to a name containing `text`.
 if (process.env.FAKE_CRASH) {
   const crash = JSON.parse(process.env.FAKE_CRASH);
-  const write = fs.writeFileSync;
-  fs.writeFileSync = (file, data, ...options) => {
+  const { writeFileSync, renameSync } = fs;
+  const dieAt = (file, text) => {
     const target = String(file).split(path.sep).join('/');
-    if (target.endsWith(crash.path) && String(data).includes(crash.text)) process.exit(137);
-    return write(file, data, ...options);
+    if (target.endsWith(crash.path) && String(text).includes(crash.text)) process.exit(137);
+  };
+  fs.writeFileSync = (file, data, ...options) => {
+    dieAt(file, data);
+    return writeFileSync(file, data, ...options);
+  };
+  fs.renameSync = (from, to) => {
+    dieAt(from, to);
+    return renameSync(from, to);
   };
 }
 

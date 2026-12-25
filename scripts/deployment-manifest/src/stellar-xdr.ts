@@ -209,16 +209,17 @@ export function decodeInstanceEntry(xdrBase64: string): ContractInstance {
   return val.value;
 }
 
+/** The name in a `#[contracttype]` enum unit variant key, `Vec[Symbol(name)]`, or null. */
+export function variantName(key: ScVal): string | null {
+  if (key.type !== 'vec' || key.value?.length !== 1) return null;
+  const [symbol] = key.value;
+  return symbol.type === 'symbol' ? symbol.value : null;
+}
+
 /**
  * A `#[contracttype]` enum unit variant as a storage key: `Vec[Symbol(name)]`.
  * Returns the value stored under it, or undefined.
  */
 export function storedUnderVariant(instance: ContractInstance, variant: string): ScVal | undefined {
-  return instance.storage.find(
-    ([k]) =>
-      k.type === 'vec' &&
-      k.value?.length === 1 &&
-      k.value[0].type === 'symbol' &&
-      k.value[0].value === variant,
-  )?.[1];
+  return instance.storage.find(([k]) => variantName(k) === variant)?.[1];
 }

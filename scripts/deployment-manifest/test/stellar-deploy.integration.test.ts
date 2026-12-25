@@ -45,7 +45,7 @@ const SOURCE = 'stellar/stealth-sender/src/lib.rs';
 
 interface Ledger {
   deployer: string;
-  contracts: Record<string, { wasmHash: string; announcer?: string; admin?: string }>;
+  contracts: Record<string, { wasmHash: string; announcer?: string; admin?: string; fee?: number }>;
   deploys: number;
   inits: number;
   failInit: boolean;
@@ -76,11 +76,14 @@ function instanceEntry(id: string): string | null {
   const storage = c.announcer
     ? [
         ...u32(1),
-        ...u32(2),
+        ...u32(3),
         ...xKey('Announcer'),
         ...xContract(c.announcer),
         ...xKey('Admin'),
         ...xAccount(c.admin!),
+        ...xKey('FeeBasisPoints'),
+        ...u32(3),
+        ...u32(c.fee ?? 0),
       ]
     : u32(0);
   return base64.encode(
@@ -309,6 +312,46 @@ describe('resume across the record boundary, with real git state', { timeout: 12
 
     expect(fs.readFileSync(journalPath, 'utf8')).toBe(journal);
     expect(ledger()).toMatchObject({ deploys: 4, inits: 0 });
+    expectCompleted(await deploy('--resume'));
+  });
+
+  it('rebuilds consumers that were reverted after the record was journaled', async () => {
+    await crashAtJournaledRecord();
+    git('checkout', '--', MANIFEST, 'README.md', 'stellar/contract-ids.json');
+    expect(modified()).toEqual([]);
+    expectCompleted(await deploy('--resume'));
+    const checked = await cli('check');
+    expect(checked.code, checked.output).toBe(0);
+  });
+
+  it('verifies the sender on chain when only completing the run was left', async () => {
+    await crashAtJournaledRecord();
+    // Dies on the last journal rename, once init is journaled.
+    crash = { path: '.journal.json', text: '.complete-' };
+    const { code, output } = await deploy('--resume');
+    crash = undefined;
+    expect(code, output).toBe(137);
+    expect(readJournal(journalPath).initialized).toBe(true);
+
+    const { contracts } = ledger();
+    const id = Object.keys(contracts).find((k) => contracts[k].announcer)!;
+    const { announcer, admin, wasmHash } = contracts[id];
+    const other = encodeStrkey(new Uint8Array(32).fill(9), STRKEY_ACCOUNT);
+    const elsewhere = Object.keys(contracts).find((k) => k !== id && k !== announcer)!;
+    for (const [sender, message] of [
+      [{ wasmHash }, 'is not initialized on chain'],
+      [{ wasmHash, announcer: elsewhere, admin }, 'its announcer is'],
+      [{ wasmHash, announcer, admin: other }, 'its admin is'],
+      [{ wasmHash, announcer, admin, fee: 50 }, 'its fee is'],
+    ] as const) {
+      setLedger({ contracts: { ...contracts, [id]: sender } });
+      const refused = await deploy('--resume');
+      expect(refused.output).toContain(message);
+      expect(refused.code).toBe(1);
+      expect(fs.existsSync(journalPath)).toBe(true);
+    }
+
+    setLedger({ contracts });
     expectCompleted(await deploy('--resume'));
   });
 

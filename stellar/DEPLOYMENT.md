@@ -205,14 +205,18 @@ If a journal exists, `deploy.sh` refuses to start until you choose:
   tool generates from the committed versions and this run's record. Any other
   change, including a hand edit to one of them, still does.
 - `--abandon` moves the journal aside as `*.abandoned-<time>.json`. Contracts
-  already deployed stay on chain and are not recorded.
+  already deployed stay on chain. If the run had already written its record, that
+  file stays too, and the command says so: restore or delete it, and restore the
+  files generated from it, before deploying again.
 
 `deployments/stellar/stellar-<network>.json` is written only after every contract
 verifies on chain, and before `init`, so the recorded ledger is the deployment
-ledger. `stealth-sender` counts as initialized only when its instance storage
-holds this run's announcer and the deployer as admin. If another account
-initialized it first, or it was initialized before the run recorded it, the run
-stops. A finished run's journal is kept as `*.complete-<time>.json`.
+ledger. `init` takes no authorization, so anyone can call it on a new contract.
+`stealth-sender` therefore counts as initialized only when its instance storage
+holds this run's announcer, the deployer as admin, a zero fee and nothing else.
+This is read from the chain on every run, also when the journal already says
+`init` was done. If it differs, or the contract was initialized before the run
+recorded it, the run stops: use `--abandon` and deploy a new set. A finished run's journal is kept as `*.complete-<time>.json`.
 
 ---
 

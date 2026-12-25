@@ -33,6 +33,26 @@ const key = (variant: string): ScVal => ({
 });
 const address = (value: string): ScVal => ({ type: 'address', value });
 
+interface FakeRecord {
+  networkId: string;
+  contracts: Array<{
+    name: string;
+    id: string;
+    sourceCommit: string;
+    artifactHash: { value: string };
+  }>;
+}
+
+const recordOf = (journal: Journal): FakeRecord => ({
+  networkId: journal.networkPassphrase,
+  contracts: journal.contracts.map((c) => ({
+    name: c.name,
+    id: c.contractId!,
+    sourceCommit: journal.sourceCommit,
+    artifactHash: { value: c.wasmHash },
+  })),
+});
+
 /** A ledger plus a stellar-cli, with every call counted. */
 class FakeChain {
   contracts = new Map<string, ContractInstance>();
@@ -41,8 +61,8 @@ class FakeChain {
   commit = COMMIT;
   deploys: string[] = [];
   inits: string[] = [];
-  /** The contracts of each record written. */
-  records: Journal['contracts'][] = [];
+  /** Each record written. */
+  records: FakeRecord[] = [];
   recordOnDisk: string | null = null;
   /** Contracts whose instance the RPC does not return (lagging or wrong node). */
   hidden = new Set<string>();
@@ -83,7 +103,7 @@ class FakeChain {
       wasmHash: (p) => sha256Hex(fs.readFileSync(p)),
       randomSalt: () =>
         Buffer.from(sha256(new TextEncoder().encode(String(Math.random())))).toString('hex'),
-      composeRecord: async (journal) => JSON.stringify(journal.contracts),
+      composeRecord: async (journal) => JSON.stringify(recordOf(journal)),
       writeRecord: (_, content) => {
         this.records.push(JSON.parse(content));
         this.recordOnDisk = content;
@@ -135,10 +155,11 @@ function expectCompleteRun() {
   expect(chain.deploys).toHaveLength(4);
   expect(chain.inits).toHaveLength(1);
   const recorded = chain.records.at(-1)!;
-  expect(recorded.map((c) => c.contractId).sort()).toEqual([...chain.contracts.keys()].sort());
-  for (const c of recorded) expect(chain.contracts.get(c.contractId!)!.wasmHash).toBe(c.wasmHash);
-  const sender = chain.contracts.get(recorded[2].contractId!)!;
-  expect(storedUnderVariant(sender, 'Announcer')).toEqual(address(recorded[0].contractId!));
+  expect(recorded.contracts.map((c) => c.id).sort()).toEqual([...chain.contracts.keys()].sort());
+  for (const c of recorded.contracts)
+    expect(chain.contracts.get(c.id)!.wasmHash).toBe(c.artifactHash.value);
+  const sender = chain.contracts.get(recorded.contracts[2].id)!;
+  expect(storedUnderVariant(sender, 'Announcer')).toEqual(address(recorded.contracts[0].id));
   expect(fs.existsSync(opts.journalPath)).toBe(false);
   expect(journalFiles().some((f) => f.includes('.complete-'))).toBe(true);
 }
@@ -172,21 +193,18 @@ describe('fresh run', () => {
 });
 
 describe('fault injection: stop after each step, then resume', () => {
-  it.each(STEPS.filter((s) => s !== 'journaled:init'))(
-    'stops at %s and resumes safely',
-    async (at) => {
-      await expect(deployStellar(opts, chain.deps(crashAt(at)))).rejects.toThrow(`crash at ${at}`);
-      if (!['recorded', 'journaled:record', 'initialized'].includes(at)) {
-        expect(chain.records).toHaveLength(0);
-      }
+  it.each(STEPS)('stops at %s and resumes safely', async (at) => {
+    await expect(deployStellar(opts, chain.deps(crashAt(at)))).rejects.toThrow(`crash at ${at}`);
+    if (!['recorded', 'journaled:record', 'initialized', 'journaled:init'].includes(at)) {
+      expect(chain.records).toHaveLength(0);
+    }
 
-      // A plain re-run must not start over on top of the unfinished one.
-      await expect(deployStellar(opts, chain.deps())).rejects.toThrow(/unfinished run .* --resume/);
+    // A plain re-run must not start over on top of the unfinished one.
+    await expect(deployStellar(opts, chain.deps())).rejects.toThrow(/unfinished run .* --resume/);
 
-      await deployStellar({ ...opts, resume: true }, chain.deps());
-      expectCompleteRun();
-    },
-  );
+    await deployStellar({ ...opts, resume: true }, chain.deps());
+    expectCompleteRun();
+  });
 
   it('cannot resume what was never started', async () => {
     await expect(deployStellar({ ...opts, resume: true }, chain.deps())).rejects.toThrow(
@@ -277,7 +295,7 @@ describe('resume fails closed', () => {
     const j = readJournal(opts.journalPath);
     chain.initialize(j.contracts[2].contractId!, j.contracts[0].contractId!, DEPLOYER);
     await expectRefused(
-      /initialized by someone else: it was initialized before the run recorded it/,
+      /not initialized as this run initializes it: it was initialized before the run recorded it/,
     );
   });
 
@@ -293,7 +311,7 @@ describe('resume fails closed', () => {
     expect(chain.inits).toHaveLength(0);
   });
 
-  it.each(['recorded', 'journaled:record', 'initialized'])(
+  it.each(['recorded', 'journaled:record', 'initialized', 'journaled:init'])(
     'when the record changed after a stop at %s',
     async (at) => {
       await expect(deployStellar(opts, chain.deps(crashAt(at)))).rejects.toThrow();
@@ -330,6 +348,140 @@ describe('resume fails closed', () => {
     chain.recordOnDisk = 'an older record';
     await deployStellar({ ...opts, resume: true }, chain.deps());
     expectCompleteRun();
+  });
+
+  /** `init` takes no authorization: anyone can call it first with our announcer and admin. */
+  const foreignState: Array<[string, (s: ContractInstance['storage']) => typeof s, RegExp]> = [
+    [
+      'charges a fee',
+      (s) => [...s.slice(0, 2), [key('FeeBasisPoints'), { type: 'u32', value: 50 }]],
+      /its fee is .*50.* expected 0/,
+    ],
+    [
+      'pays a fee recipient',
+      (s) => [...s, [key('FeeRecipient'), address(account(9))]],
+      /it holds FeeRecipient, which this run does not set/,
+    ],
+    [
+      'has an asset policy',
+      (s) => [...s, [key('AssetPolicy'), address(account(9))]],
+      /it holds AssetPolicy, which/,
+    ],
+    [
+      'has governance signers',
+      (s) => [...s, [key('MultisigSigners'), { type: 'vec', value: [address(account(9))] }]],
+      /it holds MultisigSigners, which/,
+    ],
+  ];
+
+  it.each(foreignState)('when someone else initialized it and it %s', async (_, add, message) => {
+    await expect(deployStellar(opts, chain.deps(crashAt('journaled:record')))).rejects.toThrow();
+    const j = readJournal(opts.journalPath);
+    const sender = chain.contracts.get(j.contracts[2].contractId!)!;
+    chain.initialize(j.contracts[2].contractId!, j.contracts[0].contractId!, DEPLOYER);
+    sender.storage = add(sender.storage);
+    await expect(deployStellar({ ...opts, resume: true }, chain.deps())).rejects.toThrow(message);
+    expect(chain.inits).toHaveLength(0);
+  });
+
+  it('when stealth-sender holds state before it is initialized', async () => {
+    await expect(deployStellar(opts, chain.deps(crashAt('journaled:record')))).rejects.toThrow();
+    const j = readJournal(opts.journalPath);
+    chain.contracts
+      .get(j.contracts[2].contractId!)!
+      .storage.push([key('MultisigSigners'), { type: 'vec', value: [address(account(9))] }]);
+    await expect(deployStellar({ ...opts, resume: true }, chain.deps())).rejects.toThrow(
+      /it holds MultisigSigners, which/,
+    );
+    expect(chain.inits).toHaveLength(0);
+  });
+
+  it.each([
+    ['contract ID', (r: FakeRecord) => (r.contracts[1].id = r.contracts[0].id)],
+    ['source commit', (r: FakeRecord) => (r.contracts[1].sourceCommit = 'cd'.repeat(20))],
+    ['wasm hash', (r: FakeRecord) => (r.contracts[1].artifactHash.value = '0xee')],
+    ['contract set', (r: FakeRecord) => r.contracts.splice(1, 1)],
+    ['network', (r: FakeRecord) => (r.networkId = 'other')],
+  ])('when the journaled record has another %s than the run', async (_, change) => {
+    await expect(deployStellar(opts, chain.deps(crashAt('journaled:record')))).rejects.toThrow();
+    const j = readJournal(opts.journalPath);
+    const record = JSON.parse(j.record!.content);
+    change(record);
+    j.record!.content = JSON.stringify(record);
+    chain.recordOnDisk = j.record!.content;
+    fs.writeFileSync(opts.journalPath, JSON.stringify(j));
+    await expect(deployStellar({ ...opts, resume: true }, chain.deps())).rejects.toThrow(
+      /the journaled record does not describe this run/,
+    );
+    expect(chain.inits).toHaveLength(0);
+  });
+
+  it('rejects a journal that records another network than it deploys to', async () => {
+    await stopMidway();
+    const j = { ...readJournal(opts.journalPath), recordNetwork: 'stellar-mainnet' };
+    fs.writeFileSync(opts.journalPath, JSON.stringify(j));
+    await expect(deployStellar({ ...opts, resume: true }, chain.deps())).rejects.toThrow(
+      /recordNetwork is stellar-mainnet, expected stellar-testnet/,
+    );
+  });
+
+  it('deploys the wasm it verified, not whatever is at the journaled path', async () => {
+    await stopMidway();
+    const old = opts.wasm.get('wraith-names')!;
+    const moved = path.join(dir, 'moved', 'wraith-names.wasm');
+    fs.mkdirSync(path.dirname(moved));
+    fs.copyFileSync(old, moved);
+    fs.writeFileSync(old, '\0asm something else');
+    opts.wasm.set('wraith-names', moved);
+    await deployStellar({ ...opts, resume: true }, chain.deps());
+    expectCompleteRun();
+  });
+
+  describe('when the run was interrupted after journaling init, and stealth-sender', () => {
+    type Storage = ContractInstance['storage'];
+    const without = (storage: Storage, variant: string) =>
+      storage.filter(([k]) => JSON.stringify(k) !== JSON.stringify(key(variant)));
+    const cases: Array<[string, (s: Storage) => Storage, RegExp]> = [
+      ['is not initialized', () => [], /is not initialized on chain/],
+      ['has no announcer', (s) => without(s, 'Announcer'), /is not initialized on chain/],
+      ['has no admin', (s) => without(s, 'Admin'), /its admin is undefined, expected G/],
+      [
+        'has another announcer',
+        (s) => [
+          ...without(s, 'Announcer'),
+          [key('Announcer'), address(chain.idFor(DEPLOYER, 'x'))],
+        ],
+        /its announcer is .* expected C/,
+      ],
+      [
+        'has another admin',
+        (s) => [...without(s, 'Admin'), [key('Admin'), address(account(9))]],
+        /its admin is .* expected G/,
+      ],
+      ['has no fee', (s) => without(s, 'FeeBasisPoints'), /its fee is undefined, expected 0/],
+      ...foreignState,
+    ];
+    it.each(cases)('%s', async (_, change, message) => {
+      await expect(deployStellar(opts, chain.deps(crashAt('journaled:init')))).rejects.toThrow();
+      const before = fs.readFileSync(opts.journalPath, 'utf8');
+      const j = readJournal(opts.journalPath);
+      expect(j.initialized).toBe(true);
+      const sender = chain.contracts.get(j.contracts[2].contractId!)!;
+      const matching = sender.storage;
+
+      sender.storage = change(matching);
+      for (const dryRun of [true, false]) {
+        await expect(
+          deployStellar({ ...opts, resume: true, dryRun }, chain.deps()),
+        ).rejects.toThrow(message);
+      }
+      expect(chain.inits).toHaveLength(1);
+      expect(fs.readFileSync(opts.journalPath, 'utf8')).toBe(before);
+
+      sender.storage = matching;
+      await deployStellar({ ...opts, resume: true }, chain.deps());
+      expectCompleteRun();
+    });
   });
 
   it('rejects a journal that says recorded without the record', async () => {
@@ -428,6 +580,13 @@ describe('dry run', () => {
 });
 
 describe('abandon', () => {
+  it('says so when the record it wrote stays behind', async () => {
+    await expect(deployStellar(opts, chain.deps(crashAt('journaled:record')))).rejects.toThrow();
+    const logs: string[] = [];
+    await deployStellar({ ...opts, abandon: true }, chain.deps({}, logs));
+    expect(logs.join('\n')).toMatch(/stellar-testnet\.json still describes this run/);
+  });
+
   it('sets the journal aside without touching the chain', async () => {
     await expect(
       deployStellar(opts, chain.deps(crashAt('journaled:stealth-announcer'))),
