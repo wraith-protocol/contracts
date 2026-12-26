@@ -207,7 +207,11 @@ npm ci
 - **EVM**: `evm/scripts/deploy.ts` records automatically on any non-local network, using
   each contract's deployment receipt. Then regenerate the subgraph manifest from the
   record (see [Subgraph manifest](#subgraph-manifest)).
-- **Stellar**: `stellar/deploy.sh` records automatically, before `init`.
+- **Stellar**: `stellar/deploy.sh` records automatically, before `init`, through
+  `npm run deploy-stellar`. That command journals each step and writes the record only
+  once every contract verifies on chain. An interrupted run is resumed with
+  `--resume`, after the network, commit, deployer, wasm and contracts are re-verified
+  (see `stellar/DEPLOYMENT.md`).
 - **Solana, CKB**, or anything deployed by hand: record from the chain.
 
 ```bash
@@ -252,16 +256,17 @@ it names; `npm run deploy` and `npm run deploy-local` in `evm/subgraph` run it b
 
 ## Commands
 
-| Command                 | What it does                                                                                    |
-| ----------------------- | ----------------------------------------------------------------------------------------------- |
-| `npm run build`         | Validate records, write `manifest.json`, regenerate the generated consumers.                    |
-| `npm run check`         | Offline validation of records, manifest and consumers. Runs in CI.                              |
-| `npm run verify-source` | Rebuild each source-verified contract from its commit and compare artifact hashes.              |
-| `npm run attest`        | Backfill: mark a historical record source-verified once a commit reproduces it.                 |
-| `npm run verify`        | Re-read every deployment from its chain and compare IDs, heights and hashes. Runs weekly in CI. |
-| `npm run smoke:ckb`     | Read-only check that every CKB script cell is live and matches its record. Runs daily in CI.    |
-| `npm run subgraph`      | Write `evm/subgraph/subgraph.yaml` for `--network <slug>`; `--check` verifies it.               |
-| `npm test`              | Unit and end-to-end tests for the tool.                                                         |
+| Command                  | What it does                                                                                    |
+| ------------------------ | ----------------------------------------------------------------------------------------------- |
+| `npm run build`          | Validate records, write `manifest.json`, regenerate the generated consumers.                    |
+| `npm run check`          | Offline validation of records, manifest and consumers. Runs in CI.                              |
+| `npm run verify-source`  | Rebuild each source-verified contract from its commit and compare artifact hashes.              |
+| `npm run attest`         | Backfill: mark a historical record source-verified once a commit reproduces it.                 |
+| `npm run verify`         | Re-read every deployment from its chain and compare IDs, heights and hashes. Runs weekly in CI. |
+| `npm run smoke:ckb`      | Read-only check that every CKB script cell is live and matches its record. Runs daily in CI.    |
+| `npm run deploy-stellar` | Journaled, resumable Stellar deploy used by `stellar/deploy.sh`; `--dry-run` prints the plan.   |
+| `npm run subgraph`       | Write `evm/subgraph/subgraph.yaml` for `--network <slug>`; `--check` verifies it.               |
+| `npm test`               | Unit and end-to-end tests for the tool.                                                         |
 
 ### CKB testnet smoke
 

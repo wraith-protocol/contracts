@@ -1,8 +1,8 @@
 import { base32, base58 } from '@scure/base';
 
 // Stellar strkey version bytes (SEP-23).
-const STRKEY_CONTRACT = 2 << 3;
-const STRKEY_ACCOUNT = 6 << 3;
+export const STRKEY_CONTRACT = 2 << 3;
+export const STRKEY_ACCOUNT = 6 << 3;
 
 function crc16Xmodem(bytes: Uint8Array): number {
   let crc = 0;
@@ -32,6 +32,15 @@ export function decodeStrkey(value: string, versionByte: number): Uint8Array {
 }
 
 export const decodeStellarContractId = (id: string) => decodeStrkey(id, STRKEY_CONTRACT);
+
+/** Encode a 32-byte payload as a Stellar strkey. */
+export function encodeStrkey(payload: Uint8Array, versionByte: number): string {
+  if (payload.length !== 32)
+    throw new Error(`strkey payload must be 32 bytes, got ${payload.length}`);
+  const body = Uint8Array.of(versionByte, ...payload);
+  const crc = crc16Xmodem(body);
+  return base32.encode(Uint8Array.of(...body, crc & 0xff, crc >> 8));
+}
 
 type Check = (id: string) => string | null;
 

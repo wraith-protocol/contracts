@@ -46,10 +46,27 @@ export function resolveSourceCommit(input: string, repoRoot = REPO_ROOT): string
   return commit;
 }
 
-/** Tracked files with uncommitted changes. A dirty tree means HEAD is not what was built. */
-export function dirtyFiles(repoRoot = REPO_ROOT): string[] {
-  const out = git(['status', '--porcelain', '--untracked-files=no'], repoRoot);
-  return out ? out.split('\n') : [];
+/**
+ * Tracked paths, staged or not, that differ from HEAD. A dirty tree means HEAD is
+ * not what was built.
+ */
+export function dirtyPaths(repoRoot = REPO_ROOT): string[] {
+  const out = git(['diff', '--name-only', '--no-renames', '-z', 'HEAD'], repoRoot);
+  return out.split('\0').filter(Boolean);
+}
+
+/** A file's content at HEAD, untouched, or null if HEAD does not have it. */
+export function committedFile(rel: string, repoRoot = REPO_ROOT): string | null {
+  try {
+    return execFileSync('git', ['show', `HEAD:${rel}`], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+  } catch {
+    return null;
+  }
 }
 
 /** Commits (newest first) that touched the chain's sources, optionally no later than `before`. */
