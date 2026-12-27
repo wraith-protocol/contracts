@@ -8,7 +8,7 @@ import { validateDeployment, type Deployment } from '../src/manifest.js';
 import {
   SourceSession,
   candidateCommits,
-  dirtyFiles,
+  dirtyPaths,
   resolveSourceCommit,
   type Builder,
 } from '../src/provenance.js';
@@ -70,13 +70,13 @@ describe('resolveSourceCommit', () => {
   });
 });
 
-describe('dirtyFiles', () => {
+describe('dirtyPaths', () => {
   it('reports uncommitted changes to tracked files only', () => {
-    expect(dirtyFiles(repo)).toEqual([]);
+    expect(dirtyPaths(repo)).toEqual([]);
     fs.writeFileSync(path.join(repo, 'untracked.txt'), 'x');
-    expect(dirtyFiles(repo)).toEqual([]);
+    expect(dirtyPaths(repo)).toEqual([]);
     fs.writeFileSync(path.join(repo, 'artifact.txt'), 'changed');
-    expect(dirtyFiles(repo).join()).toMatch(/artifact\.txt/);
+    expect(dirtyPaths(repo).join()).toMatch(/artifact\.txt/);
   });
 });
 

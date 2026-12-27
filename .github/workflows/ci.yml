@@ -27,7 +27,14 @@ env:
   KANI_VERSION: '0.68.0'
 
 jobs:
+  path-hygiene:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: python3 scripts/check_path_hygiene.py
+
   changes:
+    needs: path-hygiene
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     permissions:
@@ -323,6 +330,7 @@ jobs:
           working-directory: stellar/stealth-vault
 
   stellar-nightly:
+    needs: path-hygiene
     if: github.event_name == 'schedule' && github.event.schedule == '23 4 * * *'
     runs-on: ubuntu-24.04
     defaults:
@@ -339,6 +347,7 @@ jobs:
       - run: WRAITH_PROPTEST_CASES=16384 WRAITH_STATEFUL_PROPTEST_CASES=2048 cargo test --workspace --test properties
 
   stellar-deploy-dryrun:
+    needs: path-hygiene
     if: github.event_name == 'schedule' && github.event.schedule == '23 4 * * *'
     runs-on: ubuntu-24.04
     defaults:
@@ -435,6 +444,7 @@ jobs:
             stellar/contract-ids.txt
 
   stellar-chaos-nightly:
+    needs: path-hygiene
     if: github.event_name == 'schedule' && github.event.schedule == '23 4 * * *'
     runs-on: ubuntu-24.04
     defaults:
@@ -458,6 +468,7 @@ jobs:
   # Note: cargo bench runs with CWD = package dir (stellar/bench/), so --out
   # paths are relative to stellar/bench/ (e.g. results.json -> stellar/bench/results.json).
   stellar-bench-develop:
+    needs: path-hygiene
     if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
     runs-on: ubuntu-24.04
     permissions:
@@ -567,6 +578,7 @@ jobs:
 
   # Weekly baseline rotation to catch slow drift under the 5% PR gate.
   stellar-bench-baseline-rotate:
+    needs: path-hygiene
     if: github.event_name == 'schedule' && github.event.schedule == '17 5 * * 1'
     runs-on: ubuntu-24.04
     permissions:
@@ -685,6 +697,7 @@ jobs:
   fuzz:
     # Nightly cargo-fuzz run against stealth-sender's batch payload surface.
     # Scheduled/manual only — a 30-minute budget is too heavy for every PR.
+    needs: path-hygiene
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     defaults:
@@ -712,6 +725,7 @@ jobs:
   fuzz-ckb:
     # Nightly larger-corpus cargo-fuzz sweep for CKB lock/type scripts (#281).
     # Scheduled/manual only — runs in parallel with Stellar's nightly fuzz job.
+    needs: path-hygiene
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     defaults:
