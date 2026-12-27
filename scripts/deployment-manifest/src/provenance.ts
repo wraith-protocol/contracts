@@ -211,6 +211,7 @@ const defaultExec: (
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
     stdio: ['ignore', 'pipe', 'inherit'],
+    shell: process.platform === 'win32',
   });
 
 /** stellar/build-recipe.json: the toolchain a Stellar build at that commit is reproduced with. */

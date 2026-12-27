@@ -250,13 +250,13 @@ describe('check', () => {
       expect(code).toBe(1);
     });
 
-    it('fails when a recorded Stellar contract has no transaction hash', async () => {
+    it('fails when a recorded Stellar contract has a malformed transaction hash', async () => {
       change((record) => {
         const [first] = record.contracts as Array<Record_Contract>;
-        first.deployment.txHash = null;
+        first.deployment.txHash = 'not-a-tx-hash';
       });
       const { code, output } = await cli('check');
-      expect(output).toMatch(/stealth-announcer\) deployment\.txHash is required/);
+      expect(output).toMatch(/txHash.*pattern/);
       expect(code).toBe(1);
     });
   });

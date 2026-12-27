@@ -94,7 +94,18 @@ if (process.env.FAKE_CRASH) {
   };
 }
 
-const [first, ...rest] = process.argv.slice(1);
+const rawArgs = process.argv.slice(1);
+const args =
+  rawArgs[0] && path.resolve(rawArgs[0]) === path.resolve(__filename) ? rawArgs.slice(1) : rawArgs;
+const [first, ...rest] = args;
+if (first === '--version' && process.env.FAKE_TOOL === 'rustc') {
+  console.log(`rustc ${process.env.FAKE_RUSTC_VERSION ?? '1.98.1'} (fixture)`);
+  process.exit(0);
+}
+if (first === '--version' && process.env.FAKE_TOOL === 'stellar') {
+  console.log(`stellar ${process.env.FAKE_STELLAR_VERSION ?? '26.1.0'} (fixture)`);
+  process.exit(0);
+}
 const command = first && path.basename(first);
 if (['keys', 'contract', 'build'].includes(command)) {
   try {
