@@ -1,11 +1,12 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 
 export const RPC_URL = 'https://api.devnet.solana.com';
 export const UPGRADEABLE_LOADER = 'BPFLoaderUpgradeab1e11111111111111111111111';
 
 export function readManifest(manifestPath) {
-  const path = new URL('file://' + manifestPath);
+  const path = pathToFileURL(manifestPath).href;
   const raw = fs.readFileSync(path, 'utf8');
   return JSON.parse(raw);
 }
