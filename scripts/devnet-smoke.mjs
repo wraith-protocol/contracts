@@ -1,13 +1,11 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import { pathToFileURL } from 'node:url';
 
 export const RPC_URL = 'https://api.devnet.solana.com';
 export const UPGRADEABLE_LOADER = 'BPFLoaderUpgradeab1e11111111111111111111111';
 
 export function readManifest(manifestPath) {
-  const path = pathToFileURL(manifestPath).href;
-  const raw = fs.readFileSync(path, 'utf8');
+  const raw = fs.readFileSync(manifestPath, 'utf8');
   return JSON.parse(raw);
 }
 
@@ -25,32 +23,32 @@ export async function checkProgram(contract, rpc) {
     throw new Error(`${contract.name}: MISSING program ID ${contract.id}`);
   }
   if (acc.value.owner !== UPGRADEABLE_LOADER) {
-    throw new Error(`${contract.name}: PROGRAM REPLACED, owner is ${acc.value.owner}`);
+    throw new Error(`${contract.name} (${contract.id}): PROGRAM REPLACED, owner is ${acc.value.owner}`);
   }
   if (acc.value.executable !== true) {
-    throw new Error(`${contract.name}: PROGRAM NOT EXECUTABLE`);
+    throw new Error(`${contract.name} (${contract.id}): PROGRAM NOT EXECUTABLE`);
   }
   const pdInfo = acc.value.data?.parsed?.info;
   if (!pdInfo || !pdInfo.programData) {
-    throw new Error(`${contract.name}: MISSING or empty programData`);
+    throw new Error(`${contract.name} (${contract.id}): MISSING or empty programData`);
   }
   // Step 2: fetch the ProgramData *address* and its data bytes (ELF base64).
   const pdAcc = await rpc('getAccountInfo', [pdInfo.programData, { encoding: 'jsonParsed' }]);
   if (!pdAcc || !pdAcc.value) {
-    throw new Error(`${contract.name}: MISSING programData account`);
+    throw new Error(`${contract.name} (${contract.id}): MISSING programData account`);
   }
   if (pdAcc.value.owner !== UPGRADEABLE_LOADER) {
-    throw new Error(`${contract.name}: programData not owned by upgradeable loader`);
+    throw new Error(`${contract.name} (${contract.id}): programData not owned by upgradeable loader`);
   }
   const elfBase64 = pdAcc.value.data?.parsed?.info?.data?.[0];
   if (!elfBase64) {
-    throw new Error(`${contract.name}: MISSING program data bytes (ELF)`);
+    throw new Error(`${contract.name} (${contract.id}): MISSING program data bytes (ELF)`);
   }
   const hash = computeProgramHash(elfBase64);
   const expected = String(contract.artifactHash.value).replace('0x', '').toLowerCase();
   if (hash.toLowerCase() !== expected) {
     throw new Error(
-      `${contract.name}: DEPLOYED BYTECODE DOES NOT MATCH MANIFEST ARTIFACT HASH\n`
+      `${contract.name} (${contract.id}): DEPLOYED BYTECODE DOES NOT MATCH MANIFEST ARTIFACT HASH\n` +
       `  expected=${expected} got=${hash}`
     );
   }
@@ -59,7 +57,7 @@ export async function checkProgram(contract, rpc) {
     await rpc('getSignaturesForAddress', [contract.id, { limit: 1 }]);
   } catch (error) {
     throw new Error(
-      `${contract.name}: SAFE-READONLY QUERY (getSignaturesForAddress) failed: ${error.message}`
+      `${contract.name} (${contract.id}): SAFE-READONLY QUERY (getSignaturesForAddress) failed: ${error.message}`
     );
   }
   return contract.name;

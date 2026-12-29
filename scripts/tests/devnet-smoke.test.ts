@@ -3,6 +3,7 @@ import {
   readManifest,
   computeProgramHash,
   checkProgram,
+  main,
   UPGRADEABLE_LOADER,
 } from '../devnet-smoke.mjs';
 import * as fs from 'node:fs';
@@ -64,10 +65,15 @@ describe('devnet-smoke.mjs', () => {
       const body = JSON.parse(init.body);
       // Assert JSON-RPC method is present in the body.
       expect(body.method).toMatch(/getAccountInfo|getSignaturesForAddress/);
+      // Dispatch on the requested address so the second call returns ProgramData.
       if (body.method === 'getAccountInfo') {
-        return { json: async () => ({ jsonrpc: '2.0', id: 1, result: programAcc }) };
+        const addr = body.params?.[0];
+        if (addr === 'programId111111111111111111111111111111') {
+          return { json: async () => ({ jsonrpc: '2.0', id: 1, result: programAcc }) };
+        }
+        return { json: async () => ({ jsonrpc: '2.0', id: 1, result: programDataAcc }) };
       }
-      return { json: async () => ({ jsonrpc: '2.0', id: 1, result: programDataAcc }) };
+      return { json: async () => ({ jsonrpc: '2.0', id: 1, result: null }) };
     });
 
     vi.stubGlobal('fetch', fetchMock);
@@ -107,7 +113,9 @@ describe('devnet-smoke.mjs', () => {
       if (method === 'getSignaturesForAddress') return {};
       return resp;
     };
-    await expect(checkProgram({ name: 'test', id: '111', artifactHash: { value: '00000000000000000000000000000000' } }, rpc)).rejects.toThrow('DEPLOYED BYTECODE DOES NOT MATCH MANIFEST ARTIFACT HASH');
+    await expect(
+      checkProgram({ name: 'test', id: '111', artifactHash: { value: '00000000000000000000000000000000' } }, rpc)
+    ).rejects.toThrow('DEPLOYED BYTECODE DOES NOT MATCH MANIFEST ARTIFACT HASH');
   });
 
   // ─── checkProgram: missing programData ──
@@ -125,12 +133,26 @@ describe('devnet-smoke.mjs', () => {
       if (method === 'getSignaturesForAddress') return {};
       return resp;
     };
-    await expect(checkProgram({ name: 'test', id: '111', artifactHash: { value: '00000000000000000000000000000000' } }, rpc)).rejects.toThrow('MISSING or empty programData');
+    await expect(
+      checkProgram({ name: 'test', id: '111', artifactHash: { value: '00000000000000000000000000000000' } }, rpc)
+    ).rejects.toThrow('MISSING or empty programData');
   });
 
   // ─── checkProgram: safe-query failure ──
   it('should throw SAFE-READONLY QUERY failed with bounded diagnostics', async () => {
-    const manifest = { contracts: [{ name: 'test', id: '111', artifactHash: { value: '00000000000000000000000000000000' } }] };
+    // Provide both account fixtures AND a matching artifact hash so the safe query is reached.
+    const elf = Buffer.from([0x01, 0x02, 0x03]);
+    const elfBase64 = elf.toString('base64');
+    const elfHash = computeProgramHash(elfBase64);
+    const manifest = {
+      contracts: [
+        {
+          name: 'test',
+          id: '111',
+          artifactHash: { value: '0x' + elfHash },
+        },
+      ],
+    };
     const manifestPath = writeTempManifest(JSON.stringify(manifest));
 
     const fakes = [
@@ -141,6 +163,13 @@ describe('devnet-smoke.mjs', () => {
           data: { parsed: { info: { programData: 'PD11111111111111111111111111111111' } } },
         },
       },
+      {
+        value: {
+          owner: UPGRADEABLE_LOADER,
+          executable: true,
+          data: { parsed: { info: { data: [elfBase64, null] } } },
+        },
+      },
     ];
     let callIndex = 0;
     const rpc = async (method) => {
@@ -148,6 +177,8 @@ describe('devnet-smoke.mjs', () => {
       if (method === 'getSignaturesForAddress') throw new Error('rate limited');
       return resp;
     };
-    await expect(checkProgram({ name: 'test', id: '111', artifactHash: { value: '00000000000000000000000000000000' } }, rpc)).rejects.toThrow('SAFE-READONLY QUERY (getSignaturesForAddress) failed: rate limited');
+    await expect(
+      checkProgram({ name: 'test', id: '111', artifactHash: { value: '0x' + elfHash } }, rpc)
+    ).rejects.toThrow('SAFE-READONLY QUERY (getSignaturesForAddress) failed: rate limited');
   });
 });
