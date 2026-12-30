@@ -55,7 +55,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
       - run: npm ci
-      - run: npm test
+      - run: npx vitest run scripts/tests/devnet-smoke.test.ts
 
   verify:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

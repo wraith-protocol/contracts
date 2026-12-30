@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   computeProgramHash,
   checkProgram,
@@ -16,6 +16,11 @@ function writeTempManifest(content) {
 }
 
 describe('devnet-smoke.mjs', () => {
+  // ─── Teardown: remove temporary manifest files created by tests ──
+  afterEach(() => {
+    fs.rmSync(path.join(os.tmpdir(), 'wraith-devnet-smoke-test.json'), { recursive: true, force: true });
+  });
+
   // ─── Entry point: main() sends HTTP POST JSON-RPC and passes all checks ──
   it('should run main() with HTTP POST JSON-RPC requests and pass all checks', async () => {
     const elf = Buffer.from([0x01, 0x02, 0x03]);
@@ -178,5 +183,59 @@ describe('devnet-smoke.mjs', () => {
     await expect(
       checkProgram({ name: 'test', id: '111', artifactHash: { value: '0x' + elfHash } }, rpc)
     ).rejects.toThrow('SAFE-READONLY QUERY (getSignaturesForAddress) failed: rate limited');
+  });
+
+  // ─── main(): malformed getSignaturesForAddress reply ──
+  it('should throw when getSignaturesForAddress returns non-array result', async () => {
+    const elf = Buffer.from([0x01, 0x02, 0x03]);
+    const elfBase64 = elf.toString('base64');
+    const elfHash = computeProgramHash(elfBase64);
+    const manifest = {
+      contracts: [
+        {
+          name: 'test',
+          id: 'programId111111111111111111111111111111',
+          artifactHash: { value: '0x' + elfHash },
+        },
+      ],
+    };
+    const manifestPath = writeTempManifest(JSON.stringify(manifest));
+
+    const programAcc = {
+      value: {
+        owner: UPGRADEABLE_LOADER,
+        executable: true,
+        data: { parsed: { info: { programData: 'PD11111111111111111111111111111111' } } },
+      },
+    };
+    const programDataAcc = {
+      value: {
+        owner: UPGRADEABLE_LOADER,
+        executable: true,
+        data: { parsed: { info: { data: [elfBase64, null] } } },
+      },
+    };
+
+    const fetchMock = vi.fn().mockImplementation(async (url, init) => {
+      const body = JSON.parse(init.body);
+      if (body.method === 'getAccountInfo') {
+        const addr = body.params?.[0];
+        return {
+          json: async () => ({
+            jsonrpc: '2.0',
+            id: 1,
+            result: addr === 'programId111111111111111111111111111111' ? programAcc : programDataAcc,
+          }),
+        };
+      }
+      return { json: async () => ({ jsonrpc: '2.0', id: 1, result: null }) };
+    });
+
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await expect(main(manifestPath)).rejects.toThrow('RPC getSignaturesForAddress malformed: result must be array');
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });

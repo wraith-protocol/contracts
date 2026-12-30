@@ -31,7 +31,7 @@ Scheduled read‑only smoke test that verifies each Solana devnet program:
    ```
    If a newer version was intentionally deployed, update `deployments/solana/solana-devnet.json` with the new `id`, `artifactHash`, and deployment metadata.
 4. **If ownership / executable issue** – similarly update the manifest or roll back the program deployment.
-5. **If RPC unavailable** – check connectivity to `https://api.devnet.solana.com`. If the endpoint is down, the test will warn and exit 0 (no‑op) per the script’s design; re‑run once the RPC is healthy.
+5. **If RPC unavailable** – check connectivity to `https://api.devnet.solana.com`. If the endpoint is down, the test exits 1 with a bounded diagnostic (e.g., `RPC getAccountInfo HTTP 503: ...` or `RPC getAccountInfo error: ...`); re‑run once the RPC is healthy.
 
 ## Related
 
