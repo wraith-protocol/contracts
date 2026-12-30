@@ -77,8 +77,21 @@ export async function main(manifestPath, rpcUrl = RPC_URL) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
     });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new Error(`RPC ${method} HTTP ${res.status}: ${text.slice(0, 200)}`);
+    }
     const j = await res.json();
-    if (j.error) throw new Error(JSON.stringify(j.error));
+    if (j.error) {
+      const msg = JSON.stringify(j.error).slice(0, 200);
+      throw new Error(`RPC ${method} error: ${msg}`);
+    }
+    if (method === 'getSignaturesForAddress') {
+      if (!Array.isArray(j.result)) {
+        throw new Error(`RPC ${method} malformed: result must be array`);
+      }
+      // Empty array is valid — no signatures found.
+    }
     return j.result;
   };
   await runSmoke(manifest, rpc);
