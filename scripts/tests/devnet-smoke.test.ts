@@ -1,18 +1,18 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
-  readManifest,
   computeProgramHash,
   checkProgram,
   main,
   UPGRADEABLE_LOADER,
 } from '../devnet-smoke.mjs';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 
 function writeTempManifest(content) {
-  const p = path.resolve(process.cwd(), 'scripts/tests/.tmp_manifest.json');
+  const p = path.join(os.tmpdir(), 'wraith-devnet-smoke-test.json');
   fs.writeFileSync(p, content);
-  return path.relative(process.cwd(), p);
+  return p;
 }
 
 describe('devnet-smoke.mjs', () => {
@@ -65,7 +65,6 @@ describe('devnet-smoke.mjs', () => {
       const body = JSON.parse(init.body);
       // Assert JSON-RPC method is present in the body.
       expect(body.method).toMatch(/getAccountInfo|getSignaturesForAddress/);
-      // Dispatch on the requested address so the second call returns ProgramData.
       if (body.method === 'getAccountInfo') {
         const addr = body.params?.[0];
         if (addr === 'programId111111111111111111111111111111') {
@@ -73,7 +72,8 @@ describe('devnet-smoke.mjs', () => {
         }
         return { json: async () => ({ jsonrpc: '2.0', id: 1, result: programDataAcc }) };
       }
-      return { json: async () => ({ jsonrpc: '2.0', id: 1, result: null }) };
+      // getSignaturesForAddress must return an array (empty allowed).
+      return { json: async () => ({ jsonrpc: '2.0', id: 1, result: [] }) };
     });
 
     vi.stubGlobal('fetch', fetchMock);
@@ -83,7 +83,6 @@ describe('devnet-smoke.mjs', () => {
       vi.restoreAllMocks();
     }
     expect(fetchMock).toHaveBeenCalled();
-    expect(fs.existsSync(manifestPath)).toBe(true);
   });
 
   // ─── checkProgram: hash mismatch ──
@@ -140,7 +139,6 @@ describe('devnet-smoke.mjs', () => {
 
   // ─── checkProgram: safe-query failure ──
   it('should throw SAFE-READONLY QUERY failed with bounded diagnostics', async () => {
-    // Provide both account fixtures AND a matching artifact hash so the safe query is reached.
     const elf = Buffer.from([0x01, 0x02, 0x03]);
     const elfBase64 = elf.toString('base64');
     const elfHash = computeProgramHash(elfBase64);
