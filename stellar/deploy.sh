@@ -20,9 +20,13 @@ if [[ -z "$NETWORK" || -z "$IDENTITY" ]]; then
 fi
 
 TOOL_FLAGS=()
+IS_ABANDON=0
+IS_DRY_RUN=0
 for arg in "${@:3}"; do
     case "$arg" in
-        --force|--dry-run|--resume|--abandon) TOOL_FLAGS+=("$arg") ;;
+        --force|--resume) TOOL_FLAGS+=("$arg") ;;
+        --dry-run) IS_DRY_RUN=1; TOOL_FLAGS+=("$arg") ;;
+        --abandon) IS_ABANDON=1; TOOL_FLAGS+=("$arg") ;;
         *) echo "Unknown option: $arg"; exit 1 ;;
     esac
 done
@@ -49,11 +53,11 @@ fi
 
 cd "$STELLAR_DIR"
 
-if [[ " ${TOOL_FLAGS[*]} " != *" --abandon "* ]]; then
+if [[ "$IS_ABANDON" -eq 0 ]]; then
     REPO_ROOT=$(cd "$STELLAR_DIR/.." && pwd)
-    RECIPE="$STELLAR_DIR/build-recipe.json"
+    RECIPE="build-recipe.json"
     if [[ ! -f "$RECIPE" ]]; then
-        echo "Error: missing $RECIPE"
+        echo "Error: missing $STELLAR_DIR/$RECIPE"
         exit 1
     fi
     read -r PINNED_RUST PINNED_STELLAR TARGET REMAP < <(
@@ -95,15 +99,21 @@ get_wasm_path() {
     echo "$optimized"
 }
 
-if [[ " ${TOOL_FLAGS[*]} " != *" --abandon "* ]]; then
+if [[ "$IS_ABANDON" -eq 0 ]]; then
     echo "--- Verifying Optimized WASM SHA-256 Hashes ---"
     for name in stealth-announcer stealth-registry stealth-sender wraith-names; do
+        rel_wasm="target/optimized/${name//-/_}.wasm"
         wasm_file=$(get_wasm_path "${name//-/_}")
-        actual_hash="0x$(node -e "const fs=require('fs'),c=require('crypto'); console.log(c.createHash('sha256').update(fs.readFileSync(process.argv[1])).digest('hex'));" "$wasm_file")"
+        actual_hash="0x$(node -e "const fs=require('fs'),c=require('crypto'); console.log(c.createHash('sha256').update(fs.readFileSync(process.argv[1])).digest('hex'));" "$rel_wasm")"
         echo "  $name: $actual_hash ($wasm_file)"
         env_key="EXPECTED_WASM_SHA256_$(echo "${name//-/_}" | tr '[:lower:]' '[:upper:]')"
         expected_hash="${!env_key:-}"
-        if [[ -n "$expected_hash" && "$actual_hash" != "$expected_hash" ]]; then
+        if [[ -z "$expected_hash" ]]; then
+            if [[ "$IS_DRY_RUN" -eq 0 ]]; then
+                echo "Error: $env_key is required for deployment (pass --dry-run to print candidate hashes without deploying)" >&2
+                exit 1
+            fi
+        elif [[ "$actual_hash" != "$expected_hash" ]]; then
             echo "Error: $name SHA-256 mismatch: expected $expected_hash, got $actual_hash" >&2
             exit 1
         fi
@@ -120,10 +130,12 @@ ARGS=(
     --rpc "$RPC_URL"
 )
 [[ -n "$DEFAULT_RPC" ]] && ARGS+=(--public-rpc "$DEFAULT_RPC")
-for name in stealth-announcer stealth-registry stealth-sender wraith-names; do
-    ARGS+=(--wasm "$name=$(get_wasm_path "${name//-/_}")")
-    ARGS+=(--version "$name=$(crate_version "$name")")
-done
+if [[ "$IS_ABANDON" -eq 0 ]]; then
+    for name in stealth-announcer stealth-registry stealth-sender wraith-names; do
+        ARGS+=(--wasm "$name=$(get_wasm_path "${name//-/_}")")
+        ARGS+=(--version "$name=$(crate_version "$name")")
+    done
+fi
 
 echo "🚀 Deploying Wraith Protocol to $NETWORK using $IDENTITY..."
 (cd "$MANIFEST_TOOL" && npx tsx src/cli.ts deploy-stellar "${ARGS[@]}" ${TOOL_FLAGS[@]+"${TOOL_FLAGS[@]}"})

@@ -134,7 +134,7 @@ describe('check', () => {
     [
       'Stellar contract IDs',
       'stellar/contract-ids.json',
-      '"stealth-announcer": "CCJLJ2QRBJAAKIG6ELNQVXLLWMKKWVN5O2FKWUETHZGMPAD4MHK7WVWL"',
+      '"stealth-announcer": ""',
       '"stealth-announcer": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"',
       /contract-ids\.json/,
     ],
@@ -216,24 +216,52 @@ describe('check', () => {
   describe('Stellar coverage', () => {
     const RECORD = 'deployments/stellar/stellar-testnet.json';
     type Record = { contracts: unknown[]; undeployed?: Array<{ name: string; reason: string }> };
-    const change = (fn: (record: Record) => void) => {
+
+    const seedFixture = (mutate?: (record: Record) => void) => {
+      const record: Record = {
+        contracts: [
+          {
+            name: 'stealth-announcer',
+            id: 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC',
+            version: '0.1.0',
+            sourceCommit: 'a'.repeat(40),
+            provenance: { status: 'source-verified' },
+            artifactHash: { algorithm: 'sha256', value: `0x${'11'.repeat(32)}` },
+            deployment: { height: 123, txHash: '22'.repeat(32), deployer: null, timestamp: null },
+            stellar: { upgradeAuthority: null },
+          },
+          {
+            name: 'wraith-names',
+            id: 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4',
+            version: '0.1.0',
+            sourceCommit: 'a'.repeat(40),
+            provenance: { status: 'source-verified' },
+            artifactHash: { algorithm: 'sha256', value: `0x${'33'.repeat(32)}` },
+            deployment: { height: 124, txHash: '44'.repeat(32), deployer: null, timestamp: null },
+            stellar: { upgradeAuthority: null },
+          },
+        ],
+        undeployed: [
+          { name: 'stealth-registry', reason: 'Not deployed in this fixture.' },
+          { name: 'stealth-sender', reason: 'Not deployed in this fixture.' },
+        ],
+      };
+      mutate?.(record);
+      const full = {
+        chain: 'stellar',
+        network: 'stellar-testnet',
+        networkId: 'Test SDF Network ; September 2015',
+        rpcUrl: 'https://soroban-testnet.stellar.org',
+        recordedBy: 'deploy-script',
+        ...record,
+      };
       const file = path.join(root, RECORD);
-      const record: Record = JSON.parse(fs.readFileSync(file, 'utf8'));
-      fn(record);
-      fs.writeFileSync(file, JSON.stringify(record, null, 2));
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify(full, null, 2));
     };
 
-    it('records the two deployed contracts and marks the other two undeployed', () => {
-      const record: Record = JSON.parse(fs.readFileSync(path.join(root, RECORD), 'utf8'));
-      expect(record.contracts).toHaveLength(2);
-      expect(record.undeployed?.map((u) => u.name).sort()).toEqual([
-        'stealth-registry',
-        'stealth-sender',
-      ]);
-    });
-
     it('fails when a supported Stellar contract is neither recorded nor marked undeployed', async () => {
-      change((record) => {
+      seedFixture((record) => {
         record.undeployed = record.undeployed!.filter((u) => u.name !== 'stealth-sender');
       });
       const { code, output } = await cli('check');
@@ -242,7 +270,7 @@ describe('check', () => {
     });
 
     it('fails when a Stellar contract is marked undeployed that is also recorded', async () => {
-      change((record) =>
+      seedFixture((record) =>
         record.undeployed!.push({ name: 'stealth-announcer', reason: 'wrongly listed' }),
       );
       const { code, output } = await cli('check');
@@ -251,7 +279,7 @@ describe('check', () => {
     });
 
     it('fails when a recorded Stellar contract has a malformed transaction hash', async () => {
-      change((record) => {
+      seedFixture((record) => {
         const [first] = record.contracts as Array<Record_Contract>;
         first.deployment.txHash = 'not-a-tx-hash';
       });
