@@ -73,19 +73,19 @@ describe('devnet-smoke.mjs', () => {
       if (body.method === 'getAccountInfo') {
         const addr = body.params?.[0];
         if (addr === 'programId111111111111111111111111111111') {
-          return { json: async () => ({ jsonrpc: '2.0', id: 1, result: programAcc }) };
+          return { ok: true, status: 200, json: async () => ({ jsonrpc: '2.0', id: 1, result: programAcc }) };
         }
-        return { json: async () => ({ jsonrpc: '2.0', id: 1, result: programDataAcc }) };
+        return { ok: true, status: 200, json: async () => ({ jsonrpc: '2.0', id: 1, result: programDataAcc }) };
       }
       // getSignaturesForAddress must return an array (empty allowed).
-      return { json: async () => ({ jsonrpc: '2.0', id: 1, result: [] }) };
+      return { ok: true, status: 200, json: async () => ({ jsonrpc: '2.0', id: 1, result: [] }) };
     });
 
     vi.stubGlobal('fetch', fetchMock);
     try {
       await main(manifestPath);
     } finally {
-      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
     }
     expect(fetchMock).toHaveBeenCalled();
   });
@@ -221,6 +221,8 @@ describe('devnet-smoke.mjs', () => {
       if (body.method === 'getAccountInfo') {
         const addr = body.params?.[0];
         return {
+          ok: true,
+          status: 200,
           json: async () => ({
             jsonrpc: '2.0',
             id: 1,
@@ -228,14 +230,14 @@ describe('devnet-smoke.mjs', () => {
           }),
         };
       }
-      return { json: async () => ({ jsonrpc: '2.0', id: 1, result: null }) };
+      return { ok: true, status: 200, json: async () => ({ jsonrpc: '2.0', id: 1, result: null }) };
     });
 
     vi.stubGlobal('fetch', fetchMock);
     try {
       await expect(main(manifestPath)).rejects.toThrow('RPC getSignaturesForAddress malformed: result must be array');
     } finally {
-      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
     }
   });
 });
