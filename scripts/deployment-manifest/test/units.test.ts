@@ -222,6 +222,6 @@ describe('coverage', () => {
   });
 
   it('only applies to chains that require explicit coverage', () => {
-    expect(coverageErrors({ ...evmDeployment(), chain: 'stellar' })).toEqual([]);
+    expect(coverageErrors({ ...evmDeployment(), chain: 'solana' })).toEqual([]);
   });
 });

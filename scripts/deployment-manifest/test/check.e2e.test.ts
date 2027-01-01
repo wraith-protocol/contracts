@@ -40,6 +40,7 @@ async function cli(...args: string[]) {
   try {
     const { stdout, stderr } = await run(tsx, [path.join(pkgDir, 'src', 'cli.ts'), ...args], {
       env: { ...process.env, WRAITH_REPO_ROOT: root },
+      shell: process.platform === 'win32',
     });
     return { code: 0, output: stdout + stderr };
   } catch (err) {
@@ -212,6 +213,82 @@ describe('check', () => {
     });
   });
 
+  describe('Stellar coverage', () => {
+    const RECORD = 'deployments/stellar/stellar-testnet.json';
+    type Record = { contracts: unknown[]; undeployed?: Array<{ name: string; reason: string }> };
+
+    const seedFixture = (mutate?: (record: Record) => void) => {
+      const record: Record = {
+        contracts: [
+          {
+            name: 'stealth-announcer',
+            id: 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC',
+            version: '0.1.0',
+            sourceCommit: 'a'.repeat(40),
+            provenance: { status: 'source-verified' },
+            artifactHash: { algorithm: 'sha256', value: `0x${'11'.repeat(32)}` },
+            deployment: { height: 123, txHash: '22'.repeat(32), deployer: null, timestamp: null },
+            stellar: { upgradeAuthority: null },
+          },
+          {
+            name: 'wraith-names',
+            id: 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4',
+            version: '0.1.0',
+            sourceCommit: 'a'.repeat(40),
+            provenance: { status: 'source-verified' },
+            artifactHash: { algorithm: 'sha256', value: `0x${'33'.repeat(32)}` },
+            deployment: { height: 124, txHash: '44'.repeat(32), deployer: null, timestamp: null },
+            stellar: { upgradeAuthority: null },
+          },
+        ],
+        undeployed: [
+          { name: 'stealth-registry', reason: 'Not deployed in this fixture.' },
+          { name: 'stealth-sender', reason: 'Not deployed in this fixture.' },
+        ],
+      };
+      mutate?.(record);
+      const full = {
+        chain: 'stellar',
+        network: 'stellar-testnet',
+        networkId: 'Test SDF Network ; September 2015',
+        rpcUrl: 'https://soroban-testnet.stellar.org',
+        recordedBy: 'deploy-script',
+        ...record,
+      };
+      const file = path.join(root, RECORD);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify(full, null, 2));
+    };
+
+    it('fails when a supported Stellar contract is neither recorded nor marked undeployed', async () => {
+      seedFixture((record) => {
+        record.undeployed = record.undeployed!.filter((u) => u.name !== 'stealth-sender');
+      });
+      const { code, output } = await cli('check');
+      expect(output).toMatch(/stellar-testnet\.json: \/contracts stealth-sender has no record/);
+      expect(code).toBe(1);
+    });
+
+    it('fails when a Stellar contract is marked undeployed that is also recorded', async () => {
+      seedFixture((record) =>
+        record.undeployed!.push({ name: 'stealth-announcer', reason: 'wrongly listed' }),
+      );
+      const { code, output } = await cli('check');
+      expect(output).toMatch(/\(stealth-announcer\) is also recorded under contracts/);
+      expect(code).toBe(1);
+    });
+
+    it('fails when a recorded Stellar contract has a malformed transaction hash', async () => {
+      seedFixture((record) => {
+        const [first] = record.contracts as Array<Record_Contract>;
+        first.deployment.txHash = 'not-a-tx-hash';
+      });
+      const { code, output } = await cli('check');
+      expect(output).toMatch(/txHash.*pattern/);
+      expect(code).toBe(1);
+    });
+  });
+
   it('fails when a record changes without rebuilding the manifest', async () => {
     edit('deployments/solana/solana-devnet.json', '"height": 456215445', '"height": 456215446');
     const { code, output } = await cli('check');
@@ -246,8 +323,14 @@ describe('build', () => {
           sourceCommit: 'a'.repeat(40),
           provenance: { status: 'source-verified' },
           artifactHash: { algorithm: 'sha256', value: `0x${'11'.repeat(32)}` },
-          deployment: { height: 123, txHash: null, deployer: null, timestamp: null },
+          deployment: { height: 123, txHash: '22'.repeat(32), deployer: null, timestamp: null },
+          stellar: { upgradeAuthority: null },
         },
+      ],
+      undeployed: [
+        { name: 'stealth-registry', reason: 'Not deployed in this fixture.' },
+        { name: 'stealth-sender', reason: 'Not deployed in this fixture.' },
+        { name: 'wraith-names', reason: 'Not deployed in this fixture.' },
       ],
     };
     fs.mkdirSync(path.join(root, 'deployments/stellar'), { recursive: true });

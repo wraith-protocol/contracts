@@ -16,7 +16,7 @@ export const EXPECTED_CONTRACTS: Record<Chain, string[]> = {
  * each one is either recorded under `contracts` or listed under `undeployed`.
  * EVM is the first; add a chain here once its records are complete.
  */
-export const EXPLICIT_COVERAGE_CHAINS: Chain[] = ['evm'];
+export const EXPLICIT_COVERAGE_CHAINS: Chain[] = ['evm', 'stellar'];
 
 export const CHAIN_LABEL: Record<Chain, string> = {
   evm: 'EVM',

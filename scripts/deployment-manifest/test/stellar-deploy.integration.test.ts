@@ -36,6 +36,7 @@ const FIXTURE_PATHS = [
   'solana/programs/wraith-sender/src/lib.rs',
   'solana/programs/wraith-names/src/lib.rs',
   'ckb/testnet.toml',
+  'stellar/build-recipe.json',
   'stellar/contract-ids.json',
 ];
 
@@ -108,9 +109,15 @@ async function cli(...command: string[]) {
   const env: NodeJS.ProcessEnv = { ...process.env };
   const pathKey = Object.keys(env).find((k) => k.toUpperCase() === 'PATH')!;
   env[pathKey] = `${path.join(tmp, 'bin')}${path.delimiter}${env[pathKey]}`;
+  const recipe = JSON.parse(read('stellar/build-recipe.json')) as {
+    rustToolchain: string;
+    stellarCli: string;
+  };
   Object.assign(env, {
     WRAITH_REPO_ROOT: root,
     FAKE_LEDGER: ledgerPath,
+    FAKE_RUSTC_VERSION: recipe.rustToolchain,
+    FAKE_STELLAR_VERSION: recipe.stellarCli,
     STELLAR_CLI: process.execPath,
     ...(crash ? { FAKE_CRASH: JSON.stringify(crash) } : {}),
     NODE_OPTIONS: `--require "${fake.replace(/\\/g, '/')}"`,
@@ -146,6 +153,10 @@ beforeEach(async () => {
   for (const rel of FIXTURE_PATHS) {
     fs.cpSync(path.join(repoRoot, rel), file(rel), { recursive: true });
   }
+  // Isolate fresh-deployment fixtures from the checked-in stellar-testnet record
+  // while keeping production overwrite protection intact; replacement tests
+  // explicitly call commitOldRecord() and pass --force.
+  fs.rmSync(file(RECORD), { force: true });
   for (const name of STELLAR_CONTRACTS) {
     const source = `// ${name}\n`;
     fs.mkdirSync(file(`stellar/${name}/src`), { recursive: true });
@@ -161,10 +172,17 @@ beforeEach(async () => {
   git('commit', '-qm', 'fixture');
 
   fs.mkdirSync(path.join(tmp, 'bin'));
-  for (const bin of ['cargo', 'stellar']) {
+  for (const bin of ['cargo', 'stellar', 'rustc']) {
     const shim = path.join(tmp, 'bin', bin);
-    fs.writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "$@"\n`, { mode: 0o755 });
-    fs.writeFileSync(`${shim}.cmd`, `@"${process.execPath}" %*\r\n`);
+    fs.writeFileSync(
+      shim,
+      `#!/bin/sh\nFAKE_TOOL=${bin} exec "${process.execPath}" "${fake}" "$@"\n`,
+      { mode: 0o755 },
+    );
+    fs.writeFileSync(
+      `${shim}.cmd`,
+      `@set FAKE_TOOL=${bin}\r\n@"${process.execPath}" "${fake}" %*\r\n`,
+    );
   }
 
   const fresh: Ledger = {
